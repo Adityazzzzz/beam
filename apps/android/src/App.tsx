@@ -5,12 +5,7 @@ import { StatusBar, Style } from "@capacitor/status-bar";
 import QRCode from "qrcode";
 import {
   Activity,
-  ArrowDownToLine,
   ArrowUpRight,
-  Check,
-  Clipboard,
-  Copy,
-  ExternalLink,
   FileText,
   Film,
   Globe,
@@ -19,7 +14,6 @@ import {
   Moon,
   QrCode,
   Radio,
-  Send,
   Settings2,
   Share2,
   Shield,
@@ -31,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { BeamLogo } from "./components/BeamLogo";
+import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import {
   AndroidSignalingClient,
   formatBytes,
@@ -39,7 +34,6 @@ import {
   newUuid,
   normalizeRoomCode,
   saveProfile,
-  type ClipboardEntry,
   type DeviceKind,
   type LocalDeviceProfile,
   type PeerDevice,
@@ -47,27 +41,29 @@ import {
 } from "./lib/beamCore";
 import {
   consumePendingShare,
+  deleteNativeSavedFile,
   downloadUrlToBeam,
   onBeamLanPeers,
   onBeamProgress,
   onBeamShare,
+  openNativeSavedFile,
   pickNativeFiles,
-  readNativeClipboard,
   startLanServices,
   streamUriToLan,
   updateLanIdentity,
-  writeNativeClipboard,
   type LanPeerEvent,
   type NativeShareBundle,
   type NativeSharedFile,
 } from "./lib/nativeBridge";
+import { loadTransferHistory, mergeTransferUpdate, saveTransferHistory } from "./lib/transferHistory";
 
-type TabId = "drop" | "clipboard" | "activity";
+type TabId = "drop" | "activity";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
 const THEME_KEY = "beam_android_dark_v1";
 const TRUST_KEY = "beam_trusted_ids_v1";
+const HISTORY_KEY = "beam_android_history_v1";
 
 function DeviceIcon({ kind, className = "w-5 h-5" }: { kind: DeviceKind; className?: string }) {
   switch (kind) {
@@ -110,9 +106,7 @@ export default function App() {
   const [lanInfo, setLanInfo] = useState<{ lanUrl: string; lanToken: string } | null>(null);
   const [cloudPeers, setCloudPeers] = useState<PeerDevice[]>([]);
   const [lanPeers, setLanPeers] = useState<LanPeerEvent[]>([]);
-  const [clipboardItems, setClipboardItems] = useState<ClipboardEntry[]>([]);
-  const [clipInput, setClipInput] = useState("");
-  const [transfers, setTransfers] = useState<TransferItem[]>([]);
+  const [transfers, setTransfers] = useState<TransferItem[]>(() => loadTransferHistory(HISTORY_KEY));
   const [queuedSharedFiles, setQueuedSharedFiles] = useState<NativeSharedFile[]>([]);
   const [cloudStatus, setCloudStatus] = useState<"offline" | "connecting" | "connected">("offline");
 
@@ -121,11 +115,14 @@ export default function App() {
   const [qrUrl, setQrUrl] = useState("");
   const [roomDraft, setRoomDraft] = useState(profile.roomCode);
   const [nameDraft, setNameDraft] = useState(profile.name);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const sigRef = useRef<AndroidSignalingClient | null>(null);
   const fallbackFileRef = useRef<HTMLInputElement | null>(null);
+  const lanPeersRef = useRef<LanPeerEvent[]>([]);
+  lanPeersRef.current = lanPeers;
+  const cloudPeersRef = useRef<PeerDevice[]>([]);
+  cloudPeersRef.current = cloudPeers;
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
@@ -147,22 +144,20 @@ export default function App() {
     } catch {}
   }, [trustedIds]);
 
+  useEffect(() => {
+    saveTransferHistory(HISTORY_KEY, transfers);
+  }, [transfers]);
+
   const upsertTransfer = useCallback((item: TransferItem) => {
-    setTransfers((prev) => {
-      const idx = prev.findIndex((t) => t.id === item.id);
-      if (idx >= 0) return prev.map((t) => (t.id === item.id ? { ...t, ...item } : t));
-      return [item, ...prev].slice(0, 35);
-    });
+    const matchedLan = lanPeersRef.current.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    const matchedCloud = cloudPeersRef.current.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    const peerKind = item.peerKind || matchedLan?.kind || matchedCloud?.kind;
+    setTransfers((prev) => mergeTransferUpdate(prev, peerKind ? { ...item, peerKind } : item));
   }, []);
 
   const handleIncomingShareBundle = useCallback(
     (bundle: NativeShareBundle | null) => {
       if (!bundle) return;
-      if (bundle.text && bundle.text.trim()) {
-        setClipInput(bundle.text.trim());
-        setTab("clipboard");
-        flashToast("Shared text ready to Beam");
-      }
       if (bundle.files && bundle.files.length > 0) {
         setQueuedSharedFiles(bundle.files);
         setTab("drop");
@@ -175,12 +170,6 @@ export default function App() {
   useEffect(() => {
     const sig = new AndroidSignalingClient(SUPABASE_URL, SUPABASE_KEY, profile, {
       onPeers: setCloudPeers,
-      onClip: (entry) => {
-        setClipboardItems((prev) =>
-          prev.some((x) => x.id === entry.id) ? prev : [entry, ...prev].slice(0, 30)
-        );
-      },
-      onClipHistory: setClipboardItems,
       onLanOffer: (offer) => {
         void downloadUrlToBeam({
           transferId: offer.transferId,
@@ -342,24 +331,6 @@ export default function App() {
     }
   };
 
-  const handleBeamClip = async (overrideText?: string) => {
-    const val = (overrideText ?? clipInput).trim();
-    if (!val || !sigRef.current) return;
-    const entry = await sigRef.current.sendClipboard(val);
-    setClipboardItems((prev) => [entry, ...prev].slice(0, 30));
-    if (!overrideText) setClipInput("");
-    flashToast("Beamed to paired devices");
-  };
-
-  const handlePasteAndBeam = async () => {
-    const clip = await readNativeClipboard();
-    if (clip.trim()) {
-      await handleBeamClip(clip);
-    } else {
-      flashToast("Clipboard is empty");
-    }
-  };
-
   const saveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = nameDraft.trim() || profile.name;
@@ -371,13 +342,55 @@ export default function App() {
     flashToast("Device settings updated");
   };
 
+  const handleSoftDelete = (id: string) => {
+    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
+    flashToast("Moved to Removed");
+  };
+
+  const handleRestore = (id: string) => {
+    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleHardDelete = async (id: string, deleteDeviceFile: boolean) => {
+    const target = transfers.find((t) => t.id === id);
+    if (deleteDeviceFile && target && (target.localUri || target.savedPath)) {
+      await deleteNativeSavedFile({ localUri: target.localUri, savedPath: target.savedPath });
+    }
+    setTransfers((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const handleClearVisible = (ids: string[]) => {
+    const setIds = new Set(ids);
+    const now = Date.now();
+    setTransfers((prev) =>
+      prev.map((t) =>
+        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+      )
+    );
+    flashToast("Cleared to Removed");
+  };
+
+  const handleRestoreAllTrash = () => {
+    setTransfers((prev) => prev.map((t) => (t.deletedAt ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleEmptyTrash = async (deleteDeviceFiles: boolean) => {
+    if (deleteDeviceFiles) {
+      for (const t of transfers) {
+        if (t.deletedAt && t.direction === "receive" && t.status === "completed" && (t.localUri || t.savedPath)) {
+          await deleteNativeSavedFile({ localUri: t.localUri, savedPath: t.savedPath });
+        }
+      }
+    }
+    setTransfers((prev) => prev.filter((t) => !t.deletedAt));
+  };
+
   const activeTransfers = transfers.filter(
-    (t) => t.status === "transferring" || t.status === "pending-accept"
+    (t) => !t.deletedAt && (t.status === "transferring" || t.status === "pending-accept")
   );
 
   const navItems: { id: TabId; label: string; badge?: number; Icon: typeof Radio }[] = [
     { id: "drop", label: "Drop", badge: mergedPeers.length || undefined, Icon: Radio },
-    { id: "clipboard", label: "Clipboard", badge: clipboardItems.length || undefined, Icon: Clipboard },
     { id: "activity", label: "Transfers", badge: activeTransfers.length || undefined, Icon: Activity },
   ];
 
@@ -657,204 +670,23 @@ export default function App() {
             </>
           )}
 
-          {tab === "clipboard" && (
-            <div className="max-w-2xl mx-auto space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold">Universal Clipboard</h2>
-                  <p className="text-xs text-zinc-500">
-                    Auto-expires in 10 minutes across your paired devices
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handlePasteAndBeam()}
-                  className="rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-3.5 py-2 text-xs font-semibold active:scale-95 transition shrink-0"
-                >
-                  Paste &amp; Beam
-                </button>
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleBeamClip();
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  value={clipInput}
-                  onChange={(e) => setClipInput(e.target.value)}
-                  placeholder="Type or paste a link, OTP, or note..."
-                  className="flex-1 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-400"
-                />
-                <button
-                  type="submit"
-                  className="rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-4 py-3 text-xs font-semibold flex items-center gap-1.5 shrink-0"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Beam</span>
-                </button>
-              </form>
-
-              <div className="space-y-2">
-                {clipboardItems.length === 0 ? (
-                  <div className="rounded-3xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-                    Nothing beamed yet. Copy a link on your PC (`Ctrl+Alt+V`) and it pops up here instantly.
-                  </div>
-                ) : (
-                  clipboardItems.map((c) => (
-                    <div
-                      key={c.id}
-                      className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3.5 flex items-start justify-between gap-3"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-[10px] text-zinc-500 mb-1">
-                          <span className="font-semibold text-zinc-700 dark:text-zinc-300">
-                            {c.senderName}
-                          </span>
-                          <span className="uppercase px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800">
-                            {c.kind}
-                          </span>
-                        </div>
-                        <p className="text-sm break-all line-clamp-3">{c.content}</p>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {c.kind === "link" && (
-                          <a
-                            href={c.content}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void writeNativeClipboard(c.content);
-                            setCopiedId(c.id);
-                            window.setTimeout(() => setCopiedId(null), 1500);
-                          }}
-                          className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800"
-                        >
-                          {copiedId === c.id ? (
-                            <Check className="w-4 h-4 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
           {tab === "activity" && (
-            <div className="max-w-2xl mx-auto space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-semibold">Transfer History</h2>
-                  <p className="text-xs text-zinc-500">
-                    Incoming movies, videos, PDFs &amp; photos save to Downloads/Beam
-                  </p>
-                </div>
-                {transfers.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setTransfers([])}
-                    className="text-xs text-zinc-500"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-
-              {transfers.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center text-xs text-zinc-500">
-                  No transfers yet.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {transfers.map((t) => {
-                    const pct =
-                      t.fileSize > 0
-                        ? Math.min(100, Math.round((t.bytesTransferred / t.fileSize) * 100))
-                        : 0;
-                    return (
-                      <div
-                        key={t.id}
-                        className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3.5 space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <FileTypeIcon name={t.fileName} />
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium truncate">{t.fileName}</div>
-                              <div className="text-[11px] text-zinc-500">
-                                {t.direction === "send" ? "To" : "From"} {t.peerName} &bull;{" "}
-                                {formatBytes(t.fileSize)}
-                              </div>
-                            </div>
-                          </div>
-                          <span
-                            className={`text-xs font-semibold shrink-0 ${
-                              t.status === "completed"
-                                ? "text-emerald-500"
-                                : t.status === "failed"
-                                  ? "text-red-500"
-                                  : "text-amber-500"
-                            }`}
-                          >
-                            {t.status === "transferring"
-                              ? `${pct}% (${formatSpeed(t.speedBps)})`
-                              : t.status === "completed"
-                                ? "Saved"
-                                : t.status === "pending-accept"
-                                  ? "Waiting for PC"
-                                  : "Failed"}
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                          <div
-                            className={`h-full ${
-                              t.status === "completed"
-                                ? "bg-emerald-500"
-                                : t.status === "failed"
-                                  ? "bg-red-500"
-                                  : t.status === "pending-accept"
-                                    ? "bg-amber-500"
-                                    : "bg-zinc-900 dark:bg-white"
-                            }`}
-                            style={{ width: `${t.status === "completed" || t.status === "failed" ? 100 : pct}%` }}
-                          />
-                        </div>
-                        {t.error && (
-                          <div
-                            className={`text-[11px] break-words ${
-                              t.status === "failed" ? "text-red-500 dark:text-red-400" : "text-amber-500"
-                            }`}
-                          >
-                            {t.error}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <TransferHistoryPanel
+              transfers={transfers}
+              onSoftDelete={handleSoftDelete}
+              onRestore={handleRestore}
+              onHardDelete={handleHardDelete}
+              onClearVisible={handleClearVisible}
+              onRestoreAllTrash={handleRestoreAllTrash}
+              onEmptyTrash={handleEmptyTrash}
+              onOpenFile={(item) => void openNativeSavedFile({ localUri: item.localUri, savedPath: item.savedPath })}
+            />
           )}
         </main>
       </div>
 
       {/* Mobile Bottom Nav */}
-      <nav className="md:hidden safe-bottom shrink-0 grid grid-cols-3 border-t border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur px-2 pt-1.5">
+      <nav className="md:hidden safe-bottom shrink-0 grid grid-cols-2 border-t border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur px-2 pt-1.5">
         {navItems.map(({ id, label, badge, Icon }) => {
           const active = tab === id;
           return (
