@@ -45,6 +45,7 @@ let myIdentity = {
 const hostedFiles = new Map<string, { filePath: string; fileName: string; fileSize: number }>();
 const pendingPrompts = new Map<string, (accepted: boolean) => void>();
 const activePullIds = new Set<string>();
+const activeTransfers = new Map<string, () => void>();
 const lanPeers = new Map<
   string,
   {
@@ -409,8 +410,34 @@ function startLanHttpServer() {
       const writer = fs.createWriteStream(destPath);
       let bytesReceived = 0;
       let lastReport = 0;
+      let cancelled = false;
+
+      activeTransfers.set(transferId, () => {
+        if (cancelled) return;
+        cancelled = true;
+        activeTransfers.delete(transferId);
+        try { req.destroy(); } catch {}
+        try { writer.destroy(); } catch {}
+        try { fs.unlinkSync(destPath); } catch {}
+        mainWindow?.webContents.send("desktop:transfer-progress", {
+          id: transferId,
+          fileName,
+          fileSize: fileSize || bytesReceived,
+          mimeType: "application/octet-stream",
+          peerId: senderId || "lan-peer",
+          peerName: senderName,
+          direction: "receive",
+          transport: "lan-http",
+          status: "failed",
+          bytesTransferred: bytesReceived,
+          speedBps: 0,
+          error: "Cancelled by user",
+          createdAt: startedAt,
+        });
+      });
 
       req.on("data", (chunk: Buffer) => {
+        if (cancelled) return;
         bytesReceived += chunk.length;
         const now = Date.now();
         if (now - lastReport > 140) {
@@ -434,6 +461,8 @@ function startLanHttpServer() {
       });
 
       writer.on("finish", () => {
+        activeTransfers.delete(transferId);
+        if (cancelled) return;
         mainWindow?.webContents.send("desktop:transfer-progress", {
           id: transferId,
           fileName,
@@ -458,6 +487,8 @@ function startLanHttpServer() {
       });
 
       writer.on("error", () => {
+        activeTransfers.delete(transferId);
+        if (cancelled) return;
         res.writeHead(500);
         res.end("Disk write failed");
       });
@@ -639,7 +670,37 @@ function pullOfferFromPeer(
             return;
           }
           const writer = fs.createWriteStream(destPath);
+          let cancelled = false;
+
+          activeTransfers.set(transferId, () => {
+            if (cancelled) return;
+            cancelled = true;
+            activeTransfers.delete(transferId);
+            activePullIds.delete(transferId);
+            try { req.destroy(); } catch {}
+            try { res.destroy(); } catch {}
+            try { writer.destroy(); } catch {}
+            try { fs.unlinkSync(destPath); } catch {}
+            sendOutboxAck(baseUrl, peer.lanToken, transferId, true);
+            mainWindow?.webContents.send("desktop:transfer-progress", {
+              id: transferId,
+              fileName,
+              fileSize: fileSize || bytesReceived,
+              mimeType: "application/octet-stream",
+              peerId: peer.deviceId,
+              peerName: senderName,
+              direction: "receive",
+              transport: "lan-http",
+              status: "failed",
+              bytesTransferred: bytesReceived,
+              speedBps: 0,
+              error: "Cancelled by user",
+              createdAt: startedAt,
+            });
+          });
+
           res.on("data", (chunk: Buffer) => {
+            if (cancelled) return;
             bytesReceived += chunk.length;
             const now = Date.now();
             if (now - lastEmit > 160) {
@@ -663,6 +724,8 @@ function pullOfferFromPeer(
           });
 
           writer.on("finish", () => {
+            activeTransfers.delete(transferId);
+            if (cancelled) return;
             mainWindow?.webContents.send("desktop:transfer-progress", {
               id: transferId,
               fileName,
@@ -686,11 +749,15 @@ function pullOfferFromPeer(
           });
 
           writer.on("error", () => {
+            activeTransfers.delete(transferId);
+            if (cancelled) return;
             try { fs.unlinkSync(destPath); } catch {}
             activePullIds.delete(transferId);
           });
 
           res.on("error", () => {
+            activeTransfers.delete(transferId);
+            if (cancelled) return;
             writer.destroy();
             try { fs.unlinkSync(destPath); } catch {}
             activePullIds.delete(transferId);
@@ -877,6 +944,9 @@ app.whenReady().then(() => {
     const target = new URL("/beam-upload", targetLanUrl);
 
     return new Promise((resolve) => {
+      let cancelled = false;
+      let sent = 0;
+
       const req = http.request(
         {
           hostname: target.hostname,
@@ -895,6 +965,11 @@ app.whenReady().then(() => {
           },
         },
         (res) => {
+          activeTransfers.delete(transferId);
+          if (cancelled) {
+            resolve({ ok: false, error: "Cancelled by user" });
+            return;
+          }
           if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
             mainWindow?.webContents.send("desktop:transfer-progress", {
               id: transferId,
@@ -908,21 +983,83 @@ app.whenReady().then(() => {
               status: "completed",
               bytesTransferred: stat.size,
               speedBps: 0,
+              sourcePath: filePath,
               createdAt: startedAt,
             });
             resolve({ ok: true });
           } else {
+            mainWindow?.webContents.send("desktop:transfer-progress", {
+              id: transferId,
+              fileName,
+              fileSize: stat.size,
+              mimeType: "application/octet-stream",
+              peerId,
+              peerName,
+              direction: "send",
+              transport: "lan-http",
+              status: "failed",
+              bytesTransferred: sent,
+              speedBps: 0,
+              sourcePath: filePath,
+              error: `Peer returned ${res.statusCode}`,
+              createdAt: startedAt,
+            });
             resolve({ ok: false, error: `Peer returned ${res.statusCode}` });
           }
         }
       );
 
-      req.on("error", (err) => resolve({ ok: false, error: err.message }));
-
       const reader = fs.createReadStream(filePath);
-      let sent = 0;
+      activeTransfers.set(transferId, () => {
+        if (cancelled) return;
+        cancelled = true;
+        activeTransfers.delete(transferId);
+        try { reader.destroy(); } catch {}
+        try { req.destroy(); } catch {}
+        mainWindow?.webContents.send("desktop:transfer-progress", {
+          id: transferId,
+          fileName,
+          fileSize: stat.size,
+          mimeType: "application/octet-stream",
+          peerId,
+          peerName,
+          direction: "send",
+          transport: "lan-http",
+          status: "failed",
+          bytesTransferred: sent,
+          speedBps: 0,
+          sourcePath: filePath,
+          error: "Cancelled by user",
+          createdAt: startedAt,
+        });
+        resolve({ ok: false, error: "Cancelled by user" });
+      });
+
+      req.on("error", (err) => {
+        activeTransfers.delete(transferId);
+        if (cancelled) return;
+        mainWindow?.webContents.send("desktop:transfer-progress", {
+          id: transferId,
+          fileName,
+          fileSize: stat.size,
+          mimeType: "application/octet-stream",
+          peerId,
+          peerName,
+          direction: "send",
+          transport: "lan-http",
+          status: "failed",
+          bytesTransferred: sent,
+          speedBps: 0,
+          sourcePath: filePath,
+          error: err.message,
+          createdAt: startedAt,
+        });
+        resolve({ ok: false, error: err.message });
+      });
+
       let lastReport = 0;
       reader.on("data", (chunk: Buffer | string) => {
+        if (cancelled) return;
         sent += Buffer.byteLength(chunk);
         const now = Date.now();
         if (now - lastReport > 140) {
@@ -940,6 +1077,7 @@ app.whenReady().then(() => {
             status: "transferring",
             bytesTransferred: sent,
             speedBps: sent / elapsed,
+            sourcePath: filePath,
             createdAt: startedAt,
           });
         }
@@ -947,6 +1085,36 @@ app.whenReady().then(() => {
 
       reader.pipe(req);
     });
+  });
+
+  ipcMain.handle("desktop:cancel-transfer", (event, transferId: string) => {
+    if (!isKnownSender(event) || typeof transferId !== "string") return false;
+    const cancel = activeTransfers.get(transferId);
+    if (!cancel) return false;
+    cancel();
+    return true;
+  });
+
+  ipcMain.handle("desktop:get-thumbnail", async (event, filePath: string) => {
+    if (!isKnownSender(event) || typeof filePath !== "string" || !fs.existsSync(filePath)) {
+      return null;
+    }
+    const resolved = path.resolve(filePath);
+    try {
+      const thumb = await nativeImage.createThumbnailFromPath(resolved, { width: 96, height: 96 });
+      if (!thumb.isEmpty()) {
+        return thumb.toDataURL();
+      }
+    } catch {}
+    try {
+      if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(resolved)) {
+        const img = nativeImage.createFromPath(resolved);
+        if (!img.isEmpty()) {
+          return img.resize({ width: 96 }).toDataURL();
+        }
+      }
+    } catch {}
+    return null;
   });
 
   ipcMain.on("desktop:resolve-prompt", (event, payload: { transferId: string; accept: boolean }) => {
