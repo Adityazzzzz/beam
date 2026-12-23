@@ -49,8 +49,12 @@ contextBridge.exposeInMainWorld("beamDesktop", {
     autoAcceptPaired: boolean;
     trustedIds?: string[];
   }) => ipcRenderer.send("desktop:update-identity", identity),
-  getClipboardText: () => ipcRenderer.invoke("desktop:read-clipboard") as Promise<string>,
-  writeClipboardText: (text: string) => ipcRenderer.send("desktop:write-clipboard", text),
+  openSavedFile: (filePath: string) =>
+    ipcRenderer.invoke("desktop:open-file", filePath) as Promise<boolean>,
+  showInFolder: (filePath: string) =>
+    ipcRenderer.send("desktop:show-in-folder", filePath),
+  deleteSavedFile: (filePath: string) =>
+    ipcRenderer.invoke("desktop:delete-transfer-file", filePath) as Promise<{ ok: boolean; error?: string }>,
   pickFiles: () => ipcRenderer.invoke("desktop:pick-files") as Promise<string[]>,
   getPathForFile: (file: File) => {
     try {
@@ -80,11 +84,6 @@ contextBridge.exposeInMainWorld("beamDesktop", {
   resolveIncomingPrompt: (transferId: string, accept: boolean) =>
     ipcRenderer.send("desktop:resolve-prompt", { transferId, accept }),
 
-  onClipboardChanged: (cb: (text: string) => void) => {
-    const h = (_e: Electron.IpcRendererEvent, text: string) => cb(text);
-    ipcRenderer.on("desktop:clipboard-changed", h);
-    return () => ipcRenderer.removeListener("desktop:clipboard-changed", h);
-  },
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => {
     const h = (_e: Electron.IpcRendererEvent, peers: LanPeerBeacon[]) => cb(peers);
     ipcRenderer.on("desktop:lan-peers", h);
