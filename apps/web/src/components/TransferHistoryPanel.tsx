@@ -30,7 +30,10 @@ import {
   ArrowUpRight,
   Check,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Download,
+  Eye,
   FileArchive,
   FileText,
   Film,
@@ -172,6 +175,7 @@ export function TransferHistoryPanel({
   const [showFilters, setShowFilters] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [revealedId, setRevealedId] = useState<string | null>(null);
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [confirmHardId, setConfirmHardId] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
@@ -222,6 +226,29 @@ export function TransferHistoryPanel({
 
   const groups = useMemo(() => groupHistoryItems(filtered, groupBy), [filtered, groupBy]);
   const stats = useMemo(() => computeHistoryStats(filtered), [filtered]);
+  const lightboxIndex = useMemo(
+    () => (lightboxId ? filtered.findIndex((x) => x.id === lightboxId) : -1),
+    [filtered, lightboxId]
+  );
+  const lightboxItem = lightboxIndex >= 0 ? filtered[lightboxIndex] : null;
+
+  useEffect(() => {
+    if (!lightboxId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxId(null);
+      else if (e.key === "ArrowLeft" && filtered.length > 1) {
+        const idx = filtered.findIndex((x) => x.id === lightboxId);
+        const nextIdx = (idx - 1 + filtered.length) % filtered.length;
+        setLightboxId(filtered[nextIdx]?.id ?? null);
+      } else if (e.key === "ArrowRight" && filtered.length > 1) {
+        const idx = filtered.findIndex((x) => x.id === lightboxId);
+        const nextIdx = (idx + 1) % filtered.length;
+        setLightboxId(filtered[nextIdx]?.id ?? null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxId, filtered]);
 
   useEffect(() => {
     const visibleSet = new Set(filtered.map((t) => t.id));
@@ -925,6 +952,14 @@ export function TransferHistoryPanel({
                             )}
                             <button
                               type="button"
+                              onClick={() => setLightboxId(t.id)}
+                              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                              title="HD Preview"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setExpandedId(isExpanded ? null : t.id)}
                               className="p-1.5 rounded-lg text-zinc-400"
                             >
@@ -1038,7 +1073,9 @@ export function TransferHistoryPanel({
                                   ? "bg-emerald-500/85 text-white"
                                   : t.status === "failed" || t.status === "declined"
                                     ? "bg-red-500/85 text-white"
-                                    : "bg-amber-500/90 text-black"
+                                    : t.status === "pending-accept"
+                                      ? "bg-sky-500/90 text-white"
+                                      : "bg-emerald-500/90 text-zinc-950"
                               }`}
                             >
                               {t.status === "transferring"
@@ -1063,6 +1100,13 @@ export function TransferHistoryPanel({
                             }`}
                           >
                             <div className="flex flex-wrap items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setLightboxId(t.id)}
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-500 text-zinc-950 px-3 py-1.5 text-[11px] font-semibold shadow-sm"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> Preview
+                              </button>
                               {t.downloadUrl && (
                                 <a
                                   href={t.downloadUrl}
@@ -1085,7 +1129,7 @@ export function TransferHistoryPanel({
                                 <button
                                   type="button"
                                   onClick={() => onRetryTransfer!(t)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-amber-500 text-black px-3 py-1.5 text-[11px] font-semibold"
+                                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500 text-zinc-950 px-3 py-1.5 text-[11px] font-semibold"
                                 >
                                   <RotateCw className="w-3.5 h-3.5" /> Resend
                                 </button>
@@ -1177,7 +1221,7 @@ export function TransferHistoryPanel({
                                 t.status === "failed"
                                   ? "bg-red-500"
                                   : t.status === "pending-accept"
-                                    ? "bg-amber-500 animate-pulse"
+                                    ? "bg-sky-500 animate-pulse"
                                     : "bg-emerald-500"
                               }`}
                               style={{ width: `${t.status === "failed" ? 100 : t.status === "pending-accept" ? 35 : pct}%` }}
@@ -1259,6 +1303,140 @@ export function TransferHistoryPanel({
           ))}
         </div>
       )}
+
+      {/* HD Lightbox Preview Modal */}
+      {lightboxItem && (() => {
+        const lbCat = classifyFileCategory(lightboxItem.fileName, lightboxItem.mimeType);
+        const imgSrc =
+          (lbCat === "image" && lightboxItem.downloadUrl) || lightboxItem.thumbDataUrl || null;
+        const lbSpd = lightboxItem.avgSpeedBps || lightboxItem.speedBps || 0;
+        const stepItem = (dir: -1 | 1) => {
+          if (filtered.length <= 1) return;
+          const nextIdx = (lightboxIndex + dir + filtered.length) % filtered.length;
+          setLightboxId(filtered[nextIdx]?.id ?? null);
+        };
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col justify-between p-4 sm:p-6"
+            onClick={() => setLightboxId(null)}
+          >
+            <div
+              className="flex items-center justify-between gap-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-bold tracking-wide">
+                  {getFileExtensionLabel(lightboxItem.fileName)}
+                </span>
+                <span className="text-sm font-semibold truncate">{lightboxItem.fileName}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs text-zinc-400">
+                  {lightboxIndex + 1} / {filtered.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLightboxId(null)}
+                  className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="flex-1 min-h-0 flex items-center justify-center relative my-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {filtered.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => stepItem(-1)}
+                  className="absolute left-1 sm:left-3 z-10 p-2.5 rounded-full bg-white/10 hover:bg-white/25 text-white backdrop-blur transition"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+
+              {lbCat === "video" && lightboxItem.downloadUrl ? (
+                <video
+                  src={lightboxItem.downloadUrl}
+                  controls
+                  playsInline
+                  className="max-h-[70vh] max-w-[90%] rounded-2xl shadow-2xl border border-white/10"
+                />
+              ) : imgSrc ? (
+                <img
+                  src={imgSrc}
+                  alt={lightboxItem.fileName}
+                  className="max-h-[70vh] max-w-[90%] rounded-2xl object-contain shadow-2xl border border-white/10"
+                />
+              ) : (
+                <div className="w-56 h-56 rounded-3xl bg-white/5 border border-white/10 flex flex-col items-center justify-center gap-3 text-white">
+                  <CategoryIcon item={lightboxItem} size="w-12 h-12" />
+                  <span className="text-xs text-zinc-400 capitalize">{lbCat} file</span>
+                </div>
+              )}
+
+              {filtered.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => stepItem(1)}
+                  className="absolute right-1 sm:right-3 z-10 p-2.5 rounded-full bg-white/10 hover:bg-white/25 text-white backdrop-blur transition"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            <div
+              className="max-w-3xl w-full mx-auto rounded-2xl border border-white/10 bg-white/10 backdrop-blur-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="text-xs text-zinc-300 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-semibold text-white">
+                  {lightboxItem.direction === "send" ? "To" : "From"} {lightboxItem.peerName}
+                </span>
+                <span>&bull;</span>
+                <span>{formatBytes(lightboxItem.fileSize || lightboxItem.bytesTransferred)}</span>
+                {lbSpd > 0 && (
+                  <>
+                    <span>&bull;</span>
+                    <span className="text-emerald-400">{formatSpeed(lbSpd)}</span>
+                  </>
+                )}
+                <span>&bull;</span>
+                <span className="text-zinc-400">{formatTimestamp(lightboxItem.createdAt)}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {lightboxItem.downloadUrl && (
+                  <a
+                    href={lightboxItem.downloadUrl}
+                    download={lightboxItem.fileName}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white text-zinc-950 px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <ArrowDownToLine className="w-3.5 h-3.5" /> Save
+                  </a>
+                )}
+                {view === "active" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = lightboxItem.id;
+                      if (filtered.length > 1) stepItem(1);
+                      else setLightboxId(null);
+                      onSoftDelete(id);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-500/20 text-red-300 border border-red-400/30 px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
