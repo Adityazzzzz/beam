@@ -47,6 +47,7 @@ let lastClipText = "";
 let lastInjectedClipText = "";
 const hostedFiles = new Map<string, { filePath: string; fileName: string; fileSize: number }>();
 const pendingPrompts = new Map<string, (accepted: boolean) => void>();
+const activePullIds = new Set<string>();
 const lanPeers = new Map<
   string,
   {
@@ -580,9 +581,181 @@ function startUdpDiscovery() {
   }, 2500);
 }
 
+interface OutboxOffer {
+  transferId: string;
+  fileName: string;
+  fileSize: number;
+  senderId?: string;
+  senderName?: string;
+}
+
+function sendOutboxAck(baseUrl: string, token: string, transferId: string, declined: boolean) {
+  try {
+    const req = http.request(
+      `${baseUrl}/beam-outbox-ack?id=${encodeURIComponent(transferId)}${declined ? "&declined=1" : ""}`,
+      {
+        method: "POST",
+        headers: { "X-Beam-Token": token, "X-Beam-Transfer-Id": transferId },
+        timeout: 3000,
+      }
+    );
+    req.on("error", () => {});
+    req.end();
+  } catch {}
+}
+
+function pullOfferFromPeer(
+  peer: { deviceId: string; name: string; roomCode: string; lanUrl: string; lanToken: string },
+  offer: OutboxOffer
+) {
+  const baseUrl = peer.lanUrl.replace(/\/$/, "");
+  const transferId = offer.transferId;
+  const fileName = sanitizeFileName(offer.fileName || "beam-file");
+  const fileSize = Number(offer.fileSize || 0);
+  const senderName = sanitizeFileName(offer.senderName || peer.name || "Mobile Device");
+  const isPaired =
+    Boolean(myIdentity.roomCode && peer.roomCode && myIdentity.roomCode === peer.roomCode) ||
+    myIdentity.trustedIds.includes(peer.deviceId);
+
+  void (async () => {
+    try {
+      const accepted = await askIncomingConfirmation(transferId, senderName, fileName, fileSize, isPaired);
+      if (!accepted) {
+        sendOutboxAck(baseUrl, peer.lanToken, transferId, true);
+        activePullIds.delete(transferId);
+        return;
+      }
+
+      const downloadsDir = getBeamDownloadsDir();
+      const destPath = uniqueDestPath(downloadsDir, fileName);
+      const startedAt = Date.now();
+      let bytesReceived = 0;
+      let lastEmit = 0;
+
+      const req = http.get(
+        `${baseUrl}/beam-file/${encodeURIComponent(transferId)}`,
+        { headers: { "X-Beam-Token": peer.lanToken } },
+        (res) => {
+          if (!res.statusCode || res.statusCode >= 300) {
+            res.resume();
+            activePullIds.delete(transferId);
+            return;
+          }
+          const writer = fs.createWriteStream(destPath);
+          res.on("data", (chunk: Buffer) => {
+            bytesReceived += chunk.length;
+            const now = Date.now();
+            if (now - lastEmit > 160) {
+              lastEmit = now;
+              const elapsed = Math.max(0.1, (now - startedAt) / 1000);
+              mainWindow?.webContents.send("desktop:transfer-progress", {
+                id: transferId,
+                fileName,
+                fileSize: fileSize || bytesReceived,
+                mimeType: "application/octet-stream",
+                peerId: peer.deviceId,
+                peerName: senderName,
+                direction: "receive",
+                transport: "lan-http",
+                status: "transferring",
+                bytesTransferred: bytesReceived,
+                speedBps: bytesReceived / elapsed,
+                createdAt: startedAt,
+              });
+            }
+          });
+
+          writer.on("finish", () => {
+            mainWindow?.webContents.send("desktop:transfer-progress", {
+              id: transferId,
+              fileName,
+              fileSize: fileSize || bytesReceived,
+              mimeType: "application/octet-stream",
+              peerId: peer.deviceId,
+              peerName: senderName,
+              direction: "receive",
+              transport: "lan-http",
+              status: "completed",
+              bytesTransferred: bytesReceived,
+              speedBps: 0,
+              savedPath: destPath,
+              createdAt: startedAt,
+            });
+            new Notification({
+              title: `Received ${fileName}`,
+              body: `Saved to Downloads\\Beam (${senderName})`,
+            }).show();
+            setTimeout(() => activePullIds.delete(transferId), 10000);
+          });
+
+          writer.on("error", () => {
+            try { fs.unlinkSync(destPath); } catch {}
+            activePullIds.delete(transferId);
+          });
+
+          res.on("error", () => {
+            writer.destroy();
+            try { fs.unlinkSync(destPath); } catch {}
+            activePullIds.delete(transferId);
+          });
+
+          res.pipe(writer);
+        }
+      );
+
+      req.on("error", () => {
+        activePullIds.delete(transferId);
+      });
+    } catch {
+      activePullIds.delete(transferId);
+    }
+  })();
+}
+
+function pollPeerOutboxes() {
+  for (const peer of Array.from(lanPeers.values())) {
+    if (!peer.lanUrl || !peer.lanToken) continue;
+    const baseUrl = peer.lanUrl.replace(/\/$/, "");
+    try {
+      const req = http.get(
+        `${baseUrl}/beam-outbox`,
+        {
+          headers: {
+            "X-Beam-Token": peer.lanToken,
+            "X-Beam-Device-Id": myIdentity.deviceId || "",
+          },
+          timeout: 2200,
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            return;
+          }
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => {
+            try {
+              const offers = JSON.parse(Buffer.concat(chunks).toString("utf8")) as OutboxOffer[];
+              if (!Array.isArray(offers)) return;
+              for (const offer of offers) {
+                if (!offer.transferId || activePullIds.has(offer.transferId)) continue;
+                activePullIds.add(offer.transferId);
+                pullOfferFromPeer(peer, offer);
+              }
+            } catch {}
+          });
+        }
+      );
+      req.on("error", () => {});
+      req.on("timeout", () => req.destroy());
+    } catch {}
+  }
+}
+
 app.whenReady().then(() => {
   startLanHttpServer();
   startUdpDiscovery();
+  setInterval(pollPeerOutboxes, 2000);
   createMainWindow();
 
   tray = new Tray(createTrayIcon());
