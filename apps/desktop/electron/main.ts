@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
-  clipboard,
   dialog,
   globalShortcut,
   ipcMain,
@@ -43,8 +42,6 @@ let myIdentity = {
   trustedIds: [] as string[],
 };
 
-let lastClipText = "";
-let lastInjectedClipText = "";
 const hostedFiles = new Map<string, { filePath: string; fileName: string; fileSize: number }>();
 const pendingPrompts = new Map<string, (accepted: boolean) => void>();
 const activePullIds = new Set<string>();
@@ -424,7 +421,7 @@ function startLanHttpServer() {
             fileName,
             fileSize: fileSize || bytesReceived,
             mimeType: "application/octet-stream",
-            peerId: "lan-peer",
+            peerId: senderId || "lan-peer",
             peerName: senderName,
             direction: "receive",
             transport: "lan-http",
@@ -442,7 +439,7 @@ function startLanHttpServer() {
           fileName,
           fileSize: fileSize || bytesReceived,
           mimeType: "application/octet-stream",
-          peerId: "lan-peer",
+          peerId: senderId || "lan-peer",
           peerName: senderName,
           direction: "receive",
           transport: "lan-http",
@@ -759,17 +756,10 @@ app.whenReady().then(() => {
   createMainWindow();
 
   tray = new Tray(createTrayIcon());
-  tray.setToolTip("Beam — Cross-Device Drop & Clipboard");
+  tray.setToolTip("Beam — Cross-Device Wi-Fi & Cloud Drop");
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Open Beam", click: () => showMainWindow() },
-      {
-        label: "Beam Clipboard Now (Ctrl+Alt+V)",
-        click: () => {
-          const text = clipboard.readText().trim();
-          if (text) mainWindow?.webContents.send("desktop:clipboard-changed", text);
-        },
-      },
       { label: "Open Downloads\\Beam", click: () => void shell.openPath(getBeamDownloadsDir()) },
       { type: "separator" },
       {
@@ -783,14 +773,6 @@ app.whenReady().then(() => {
   );
   tray.on("click", () => showMainWindow());
 
-  globalShortcut.register("CommandOrControl+Alt+V", () => {
-    const text = clipboard.readText().trim();
-    if (text) {
-      mainWindow?.webContents.send("desktop:clipboard-changed", text);
-      new Notification({ title: "Beamed Clipboard", body: text.slice(0, 80) }).show();
-    }
-  });
-
   globalShortcut.register("CommandOrControl+Alt+B", () => {
     if (mainWindow?.isVisible()) {
       mainWindow.hide();
@@ -798,15 +780,6 @@ app.whenReady().then(() => {
       showMainWindow();
     }
   });
-
-  lastClipText = clipboard.readText().trim();
-  setInterval(() => {
-    const cur = clipboard.readText().trim();
-    if (cur && cur !== lastClipText && cur !== lastInjectedClipText) {
-      lastClipText = cur;
-      mainWindow?.webContents.send("desktop:clipboard-changed", cur);
-    }
-  }, 900);
 
   ipcMain.handle("desktop:get-lan-info", (event) => {
     if (!isKnownSender(event)) return null;
@@ -822,16 +795,47 @@ app.whenReady().then(() => {
     myIdentity = { ...myIdentity, ...identity };
   });
 
-  ipcMain.handle("desktop:read-clipboard", (event) => {
-    if (!isKnownSender(event)) return "";
-    return clipboard.readText();
+  ipcMain.handle("desktop:open-file", async (event, filePath: string) => {
+    if (!isKnownSender(event) || typeof filePath !== "string" || !fs.existsSync(filePath)) {
+      return false;
+    }
+    const err = await shell.openPath(path.resolve(filePath));
+    return err === "";
   });
 
-  ipcMain.on("desktop:write-clipboard", (event, text: string) => {
-    if (!isKnownSender(event) || typeof text !== "string") return;
-    lastInjectedClipText = text.trim();
-    lastClipText = lastInjectedClipText;
-    clipboard.writeText(text);
+  ipcMain.on("desktop:show-in-folder", (event, filePath: string) => {
+    if (!isKnownSender(event) || typeof filePath !== "string") return;
+    const resolved = path.resolve(filePath);
+    if (fs.existsSync(resolved)) {
+      shell.showItemInFolder(resolved);
+    } else {
+      void shell.openPath(getBeamDownloadsDir());
+    }
+  });
+
+  ipcMain.handle("desktop:delete-transfer-file", async (event, filePath: string) => {
+    if (!isKnownSender(event) || typeof filePath !== "string" || !filePath.trim()) {
+      return { ok: false, error: "Invalid path" };
+    }
+    const resolved = path.resolve(filePath);
+    const downloadsBase = path.resolve(getBeamDownloadsDir());
+    if (!resolved.startsWith(downloadsBase + path.sep) && resolved !== downloadsBase) {
+      return { ok: false, error: "Protected path outside Downloads\\Beam" };
+    }
+    if (!fs.existsSync(resolved)) {
+      return { ok: true };
+    }
+    try {
+      await shell.trashItem(resolved);
+      return { ok: true };
+    } catch {
+      try {
+        fs.unlinkSync(resolved);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : "Delete failed" };
+      }
+    }
   });
 
   ipcMain.handle("desktop:pick-files", async (event) => {
