@@ -40,14 +40,17 @@ import {
   type TransferItem,
 } from "./lib/beamCore";
 import {
+  cancelNativeTransfer,
   consumePendingShare,
   deleteNativeSavedFile,
   downloadUrlToBeam,
+  getNativeMediaThumbnail,
   onBeamLanPeers,
   onBeamProgress,
   onBeamShare,
   openNativeSavedFile,
   pickNativeFiles,
+  saveNativeExport,
   startLanServices,
   streamUriToLan,
   updateLanIdentity,
@@ -55,7 +58,13 @@ import {
   type NativeShareBundle,
   type NativeSharedFile,
 } from "./lib/nativeBridge";
-import { loadTransferHistory, mergeTransferUpdate, saveTransferHistory } from "./lib/transferHistory";
+import {
+  loadTransferHistory,
+  mergeTransferUpdate,
+  purgeExpiredTrash,
+  saveTransferHistory,
+  type TrashPurgeDays,
+} from "./lib/transferHistory";
 
 type TabId = "drop" | "activity";
 
@@ -64,6 +73,12 @@ const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefin
 const THEME_KEY = "beam_android_dark_v1";
 const TRUST_KEY = "beam_trusted_ids_v1";
 const HISTORY_KEY = "beam_android_history_v1";
+const PURGE_KEY = "beam_android_purge_days_v1";
+
+function loadPurgeDays(): TrashPurgeDays {
+  const raw = Number(localStorage.getItem(PURGE_KEY) || "0");
+  return raw === 7 || raw === 30 ? raw : 0;
+}
 
 function DeviceIcon({ kind, className = "w-5 h-5" }: { kind: DeviceKind; className?: string }) {
   switch (kind) {
@@ -106,7 +121,10 @@ export default function App() {
   const [lanInfo, setLanInfo] = useState<{ lanUrl: string; lanToken: string } | null>(null);
   const [cloudPeers, setCloudPeers] = useState<PeerDevice[]>([]);
   const [lanPeers, setLanPeers] = useState<LanPeerEvent[]>([]);
-  const [transfers, setTransfers] = useState<TransferItem[]>(() => loadTransferHistory(HISTORY_KEY));
+  const [purgeDays, setPurgeDays] = useState<TrashPurgeDays>(() => loadPurgeDays());
+  const [transfers, setTransfers] = useState<TransferItem[]>(() =>
+    purgeExpiredTrash(loadTransferHistory(HISTORY_KEY), loadPurgeDays())
+  );
   const [queuedSharedFiles, setQueuedSharedFiles] = useState<NativeSharedFile[]>([]);
   const [cloudStatus, setCloudStatus] = useState<"offline" | "connecting" | "connected">("offline");
 
@@ -143,6 +161,11 @@ export default function App() {
       localStorage.setItem(TRUST_KEY, JSON.stringify(trustedIds));
     } catch {}
   }, [trustedIds]);
+
+  useEffect(() => {
+    localStorage.setItem(PURGE_KEY, String(purgeDays));
+    setTransfers((prev) => purgeExpiredTrash(prev, purgeDays));
+  }, [purgeDays]);
 
   useEffect(() => {
     saveTransferHistory(HISTORY_KEY, transfers);
@@ -347,8 +370,26 @@ export default function App() {
     flashToast("Moved to Removed");
   };
 
+  const handleSoftDeleteMany = (ids: string[]) => {
+    const setIds = new Set(ids);
+    const now = Date.now();
+    setTransfers((prev) =>
+      prev.map((t) =>
+        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+      )
+    );
+    flashToast(`Moved ${ids.length} item(s) to Removed`);
+  };
+
   const handleRestore = (id: string) => {
     setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleRestoreMany = (ids: string[]) => {
+    const setIds = new Set(ids);
+    setTransfers((prev) =>
+      prev.map((t) => (setIds.has(t.id) ? { ...t, deletedAt: undefined } : t))
+    );
   };
 
   const handleHardDelete = async (id: string, deleteDeviceFile: boolean) => {
@@ -359,15 +400,20 @@ export default function App() {
     setTransfers((prev) => prev.filter((t) => t.id !== id));
   };
 
-  const handleClearVisible = (ids: string[]) => {
+  const handleHardDeleteMany = async (ids: string[], deleteDeviceFiles: boolean) => {
     const setIds = new Set(ids);
-    const now = Date.now();
-    setTransfers((prev) =>
-      prev.map((t) =>
-        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
-      )
-    );
-    flashToast("Cleared to Removed");
+    if (deleteDeviceFiles) {
+      for (const t of transfers) {
+        if (setIds.has(t.id) && t.direction === "receive" && t.status === "completed" && (t.localUri || t.savedPath)) {
+          await deleteNativeSavedFile({ localUri: t.localUri, savedPath: t.savedPath });
+        }
+      }
+    }
+    setTransfers((prev) => prev.filter((t) => !setIds.has(t.id)));
+  };
+
+  const handleClearVisible = (ids: string[]) => {
+    handleSoftDeleteMany(ids);
   };
 
   const handleRestoreAllTrash = () => {
@@ -383,6 +429,44 @@ export default function App() {
       }
     }
     setTransfers((prev) => prev.filter((t) => !t.deletedAt));
+  };
+
+  const handleCancelTransfer = (id: string) => {
+    void cancelNativeTransfer(id);
+  };
+
+  const handleRetryTransfer = (item: TransferItem) => {
+    if (!item.sourceUri) return;
+    const peer = mergedPeers.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    if (!peer) {
+      flashToast(`${item.peerName} is offline — open Beam on Wi-Fi to resend`);
+      return;
+    }
+    void sendNativeFilesToPeer(peer, [
+      {
+        uri: item.sourceUri,
+        name: item.fileName,
+        size: item.fileSize,
+        mimeType: item.mimeType || "application/octet-stream",
+      },
+    ]);
+  };
+
+  const handleExportHistory = (fileName: string, mimeType: string, content: string) => {
+    if (Capacitor.isNativePlatform()) {
+      void saveNativeExport({ fileName, mimeType, content }).then((res) => {
+        if (res.ok) flashToast(`Exported to ${res.savedPath || "Downloads/Beam"}`);
+        else flashToast(res.error || "Export failed");
+      });
+    } else {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
   };
 
   const activeTransfers = transfers.filter(
@@ -650,11 +734,20 @@ export default function App() {
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold truncate">{t.fileName}</span>
-                          <span className={`font-semibold shrink-0 ${t.status === "pending-accept" ? "text-amber-500" : "text-emerald-500"}`}>
-                            {t.status === "pending-accept"
-                              ? "Waiting for PC..."
-                              : `${pct}% • ${formatSpeed(t.speedBps)}`}
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`font-semibold ${t.status === "pending-accept" ? "text-amber-500" : "text-emerald-500"}`}>
+                              {t.status === "pending-accept"
+                                ? "Waiting for PC..."
+                                : `${pct}% • ${formatSpeed(t.speedBps)}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelTransfer(t.id)}
+                              className="px-2 py-0.5 rounded-lg bg-red-500/15 text-red-500 text-[10px] font-semibold"
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         </div>
                         <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
                           <div
@@ -673,13 +766,22 @@ export default function App() {
           {tab === "activity" && (
             <TransferHistoryPanel
               transfers={transfers}
+              purgeDays={purgeDays}
+              onChangePurgeDays={setPurgeDays}
               onSoftDelete={handleSoftDelete}
+              onSoftDeleteMany={handleSoftDeleteMany}
               onRestore={handleRestore}
+              onRestoreMany={handleRestoreMany}
               onHardDelete={handleHardDelete}
+              onHardDeleteMany={handleHardDeleteMany}
               onClearVisible={handleClearVisible}
               onRestoreAllTrash={handleRestoreAllTrash}
               onEmptyTrash={handleEmptyTrash}
               onOpenFile={(item) => void openNativeSavedFile({ localUri: item.localUri, savedPath: item.savedPath })}
+              onCancelTransfer={handleCancelTransfer}
+              onRetryTransfer={handleRetryTransfer}
+              loadThumbnail={(uri) => getNativeMediaThumbnail(uri)}
+              onExport={handleExportHistory}
             />
           )}
         </main>
