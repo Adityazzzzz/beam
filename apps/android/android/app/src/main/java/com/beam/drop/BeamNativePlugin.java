@@ -1,0 +1,699 @@
+package com.beam.drop;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+@CapacitorPlugin(name = "BeamNative")
+public class BeamNativePlugin extends Plugin {
+    private static final int UDP_PORT = 48481;
+    private static final int HTTP_BASE_PORT = 4849;
+    private static final int BUFFER_SIZE = 128 * 1024;
+
+    private static BeamNativePlugin activeInstance = null;
+
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final String lanToken = UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+    private final Map<String, JSObject> lanPeers = new ConcurrentHashMap<>();
+
+    private volatile boolean running = false;
+    private volatile int httpPort = HTTP_BASE_PORT;
+    private volatile String deviceId = "";
+    private volatile String deviceName = "Android Device";
+    private volatile String deviceKind = "android";
+    private volatile String roomCode = "";
+    private volatile boolean autoAcceptPaired = true;
+
+    private ServerSocket httpServer = null;
+    private DatagramSocket udpSocket = null;
+    private WifiManager.MulticastLock multicastLock = null;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        stopLanThreads();
+        super.handleOnDestroy();
+    }
+
+    public static void emitShare(JSObject bundle) {
+        if (activeInstance == null) return;
+        activeInstance.notifyListeners("beamShare", bundle);
+    }
+
+    private void emitProgress(JSObject item) {
+        notifyListeners("beamProgress", item);
+    }
+
+    private void emitPeers() {
+        JSArray arr = new JSArray();
+        for (JSObject p : lanPeers.values()) {
+            arr.put(p);
+        }
+        JSObject wrapper = new JSObject();
+        wrapper.put("peers", arr);
+        notifyListeners("beamLanPeers", wrapper);
+    }
+
+    private String getLocalIpv4() {
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "127.0.0.1";
+    }
+
+    private String getLanUrl() {
+        return "http://" + getLocalIpv4() + ":" + httpPort;
+    }
+
+    @PluginMethod
+    public void startLanServices(PluginCall call) {
+        deviceId = call.getString("deviceId", "");
+        deviceName = call.getString("name", "Android");
+        deviceKind = call.getString("kind", "android");
+        roomCode = call.getString("roomCode", "");
+        autoAcceptPaired = Boolean.TRUE.equals(call.getBoolean("autoAcceptPaired", true));
+
+        if (!running) {
+            running = true;
+            startHttpServer();
+            startUdpDiscovery();
+        }
+
+        JSObject res = new JSObject();
+        res.put("lanUrl", getLanUrl());
+        res.put("lanToken", lanToken);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void updateIdentity(PluginCall call) {
+        deviceId = call.getString("deviceId", deviceId);
+        deviceName = call.getString("name", deviceName);
+        deviceKind = call.getString("kind", deviceKind);
+        roomCode = call.getString("roomCode", roomCode);
+        autoAcceptPaired = Boolean.TRUE.equals(call.getBoolean("autoAcceptPaired", true));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingShare(PluginCall call) {
+        JSObject share = MainActivity.consumePendingShare();
+        JSObject res = new JSObject();
+        if (share != null) res.put("share", share);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void readClipboard(PluginCall call) {
+        Activity act = getActivity();
+        if (act == null) {
+            JSObject res = new JSObject();
+            res.put("text", "");
+            call.resolve(res);
+            return;
+        }
+        act.runOnUiThread(() -> {
+            String out = "";
+            try {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                        && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(act);
+                    if (cs != null) out = cs.toString();
+                }
+            } catch (Exception ignored) {
+            }
+            JSObject res = new JSObject();
+            res.put("text", out);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void writeClipboard(PluginCall call) {
+        String text = call.getString("text", "");
+        Activity act = getActivity();
+        if (act != null && text != null) {
+            act.runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("Beam", text));
+                    }
+                } catch (Exception ignored) {
+                }
+                call.resolve();
+            });
+        } else {
+            call.resolve();
+        }
+    }
+
+    @PluginMethod
+    public void pickFiles(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickFilesResult");
+    }
+
+    @ActivityCallback
+    private void handlePickFilesResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSArray files = new JSArray();
+        Intent data = result.getData();
+        if (result.getResultCode() == Activity.RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) files.put(inspectUri(uri));
+                }
+            } else if (data.getData() != null) {
+                files.put(inspectUri(data.getData()));
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("files", files);
+        call.resolve(res);
+    }
+
+    private JSObject inspectUri(Uri uri) {
+        JSObject obj = new JSObject();
+        obj.put("uri", uri.toString());
+        String mime = getContext().getContentResolver().getType(uri);
+        obj.put("mimeType", mime != null ? mime : "application/octet-stream");
+        String name = "file";
+        long size = 0;
+        try (Cursor c = getContext().getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int sIdx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (nIdx >= 0 && c.getString(nIdx) != null) name = c.getString(nIdx);
+                if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx);
+            }
+        } catch (Exception ignored) {
+        }
+        obj.put("name", name);
+        obj.put("size", size);
+        return obj;
+    }
+
+    @PluginMethod
+    public void streamUriToLan(PluginCall call) {
+        String transferId = call.getString("transferId", UUID.randomUUID().toString());
+        String uriStr = call.getString("uri", "");
+        String fileName = call.getString("fileName", "beam-file");
+        long fileSize = call.getInt("fileSize", 0) != null ? Long.parseLong(String.valueOf(call.getData().opt("fileSize"))) : 0L;
+        String targetLanUrl = call.getString("targetLanUrl", "");
+        String targetToken = call.getString("targetToken", "");
+        String senderName = call.getString("senderName", deviceName);
+        String peerId = call.getString("peerId", "");
+        String peerName = call.getString("peerName", "Peer");
+
+        executor.execute(() -> {
+            long startedAt = System.currentTimeMillis();
+            try {
+                Uri uri = Uri.parse(uriStr);
+                ContentResolver cr = getContext().getContentResolver();
+                long totalSize = fileSize;
+                if (totalSize <= 0) {
+                    try (Cursor c = cr.query(uri, null, null, null, null)) {
+                        if (c != null && c.moveToFirst()) {
+                            int sIdx = c.getColumnIndex(OpenableColumns.SIZE);
+                            if (sIdx >= 0 && !c.isNull(sIdx)) totalSize = c.getLong(sIdx);
+                        }
+                    }
+                }
+
+                String base = targetLanUrl.endsWith("/") ? targetLanUrl.substring(0, targetLanUrl.length() - 1) : targetLanUrl;
+                HttpURLConnection conn = (HttpURLConnection) new URL(base + "/beam-upload").openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                if (totalSize > 0) {
+                    conn.setFixedLengthStreamingMode(totalSize);
+                } else {
+                    conn.setChunkedStreamingMode(BUFFER_SIZE);
+                }
+                conn.setRequestProperty("X-Beam-Token", targetToken != null ? targetToken : "");
+                conn.setRequestProperty("X-Beam-File-Name", URLEncoder.encode(fileName, "UTF-8").replace("+", "%20"));
+                conn.setRequestProperty("X-Beam-File-Size", String.valueOf(totalSize));
+                conn.setRequestProperty("X-Beam-Sender-Id", deviceId != null ? deviceId : "");
+                conn.setRequestProperty("X-Beam-Sender-Name", URLEncoder.encode(senderName, "UTF-8").replace("+", "%20"));
+                conn.setRequestProperty("X-Beam-Room", roomCode != null ? roomCode : "");
+                conn.setRequestProperty("X-Beam-Paired", "1");
+
+                byte[] buf = new byte[BUFFER_SIZE];
+                long sent = 0;
+                long lastEmit = 0;
+
+                try (InputStream in = cr.openInputStream(uri); OutputStream out = conn.getOutputStream()) {
+                    if (in == null) throw new Exception("Cannot open file stream");
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        sent += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmit > 160) {
+                            lastEmit = now;
+                            double elapsed = Math.max(0.1, (now - startedAt) / 1000.0);
+                            emitProgress(makeTransferJson(transferId, fileName, totalSize, peerId, peerName,
+                                    "send", "transferring", sent, sent / elapsed, startedAt, null));
+                        }
+                    }
+                    out.flush();
+                }
+
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    emitProgress(makeTransferJson(transferId, fileName, totalSize > 0 ? totalSize : sent,
+                            peerId, peerName, "send", "completed", sent, 0, startedAt, null));
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    call.resolve(res);
+                } else {
+                    throw new Exception("Peer returned HTTP " + code);
+                }
+            } catch (Exception e) {
+                emitProgress(makeTransferJson(transferId, fileName, fileSize, peerId, peerName,
+                        "send", "failed", 0, 0, startedAt, e.getMessage()));
+                JSObject res = new JSObject();
+                res.put("ok", false);
+                res.put("error", e.getMessage());
+                call.resolve(res);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadUrlToBeam(PluginCall call) {
+        String transferId = call.getString("transferId", UUID.randomUUID().toString());
+        String urlStr = call.getString("url", "");
+        String token = call.getString("token", "");
+        String fileName = sanitizeFileName(call.getString("fileName", "beam-file"));
+        long fileSize = call.getData().optLong("fileSize", 0L);
+        String peerId = call.getString("peerId", "");
+        String peerName = call.getString("peerName", "Peer");
+
+        executor.execute(() -> {
+            long startedAt = System.currentTimeMillis();
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestMethod("GET");
+                if (token != null && !token.isEmpty()) {
+                    conn.setRequestProperty("X-Beam-Token", token);
+                }
+                long total = fileSize > 0 ? fileSize : conn.getContentLengthLong();
+                try (InputStream in = conn.getInputStream()) {
+                    String savedPath = writeStreamToDownloads(in, total, fileName, transferId, peerId, peerName, startedAt);
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("savedPath", savedPath);
+                    call.resolve(res);
+                }
+            } catch (Exception e) {
+                emitProgress(makeTransferJson(transferId, fileName, fileSize, peerId, peerName,
+                        "receive", "failed", 0, 0, startedAt, e.getMessage()));
+                JSObject res = new JSObject();
+                res.put("ok", false);
+                res.put("error", e.getMessage());
+                call.resolve(res);
+            }
+        });
+    }
+
+    private JSObject makeTransferJson(String id, String fileName, long fileSize, String peerId, String peerName,
+            String direction, String status, long bytes, double speedBps, long createdAt, String error) {
+        JSObject obj = new JSObject();
+        obj.put("id", id);
+        obj.put("fileName", fileName);
+        obj.put("fileSize", fileSize);
+        obj.put("mimeType", "application/octet-stream");
+        obj.put("peerId", peerId);
+        obj.put("peerName", peerName);
+        obj.put("direction", direction);
+        obj.put("transport", "lan-http");
+        obj.put("status", status);
+        obj.put("bytesTransferred", bytes);
+        obj.put("speedBps", speedBps);
+        obj.put("createdAt", createdAt);
+        if (error != null) obj.put("error", error);
+        return obj;
+    }
+
+    private String sanitizeFileName(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "beam-file";
+        String decoded = raw;
+        try {
+            decoded = URLDecoder.decode(raw, "UTF-8");
+        } catch (Exception ignored) {
+        }
+        String base = new File(decoded).getName();
+        String clean = base.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1f]", "_").trim();
+        return clean.isEmpty() ? "beam-file" : clean;
+    }
+
+    private String writeStreamToDownloads(InputStream in, long expectedLen, String fileName, String transferId,
+            String peerId, String peerName, long startedAt) throws Exception {
+        byte[] buf = new byte[BUFFER_SIZE];
+        long received = 0;
+        long lastEmit = 0;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Beam");
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            ContentResolver cr = getContext().getContentResolver();
+            Uri itemUri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (itemUri == null) throw new Exception("MediaStore insert failed");
+
+            try (OutputStream out = cr.openOutputStream(itemUri)) {
+                if (out == null) throw new Exception("Output stream failed");
+                long remaining = expectedLen;
+                while (expectedLen <= 0 || remaining > 0) {
+                    int maxRead = expectedLen > 0 ? (int) Math.min(buf.length, remaining) : buf.length;
+                    int n = in.read(buf, 0, maxRead);
+                    if (n == -1) break;
+                    out.write(buf, 0, n);
+                    received += n;
+                    if (expectedLen > 0) remaining -= n;
+
+                    long now = System.currentTimeMillis();
+                    if (now - lastEmit > 160) {
+                        lastEmit = now;
+                        double elapsed = Math.max(0.1, (now - startedAt) / 1000.0);
+                        emitProgress(makeTransferJson(transferId, fileName, expectedLen > 0 ? expectedLen : received,
+                                peerId, peerName, "receive", "transferring", received, received / elapsed, startedAt, null));
+                    }
+                }
+                out.flush();
+            }
+
+            cv.clear();
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(itemUri, cv, null, null);
+
+            emitProgress(makeTransferJson(transferId, fileName, expectedLen > 0 ? expectedLen : received,
+                    peerId, peerName, "receive", "completed", received, 0, startedAt, null));
+            return "Downloads/Beam/" + fileName;
+        } else {
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Beam");
+            if (!dir.exists()) dir.mkdirs();
+            File dest = new File(dir, fileName);
+            try (FileOutputStream out = new FileOutputStream(dest)) {
+                long remaining = expectedLen;
+                while (expectedLen <= 0 || remaining > 0) {
+                    int maxRead = expectedLen > 0 ? (int) Math.min(buf.length, remaining) : buf.length;
+                    int n = in.read(buf, 0, maxRead);
+                    if (n == -1) break;
+                    out.write(buf, 0, n);
+                    received += n;
+                    if (expectedLen > 0) remaining -= n;
+                }
+                out.flush();
+            }
+            emitProgress(makeTransferJson(transferId, fileName, expectedLen > 0 ? expectedLen : received,
+                    peerId, peerName, "receive", "completed", received, 0, startedAt, null));
+            return dest.getAbsolutePath();
+        }
+    }
+
+    private void startHttpServer() {
+        executor.execute(() -> {
+            for (int port = HTTP_BASE_PORT; port < HTTP_BASE_PORT + 20; port++) {
+                try {
+                    httpServer = new ServerSocket(port);
+                    httpPort = port;
+                    break;
+                } catch (Exception ignored) {
+                }
+            }
+            if (httpServer == null) return;
+
+            while (running && !httpServer.isClosed()) {
+                try {
+                    Socket client = httpServer.accept();
+                    executor.execute(() -> handleHttpClient(client));
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private void handleHttpClient(Socket client) {
+        try (Socket sock = client; BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), BUFFER_SIZE)) {
+            ByteArrayOutputStream headerBytes = new ByteArrayOutputStream();
+            int state = 0;
+            int b;
+            while ((b = in.read()) != -1) {
+                headerBytes.write(b);
+                if (headerBytes.size() > 16384) return;
+                if (state == 0 && b == '\r') state = 1;
+                else if (state == 1 && b == '\n') state = 2;
+                else if (state == 2 && b == '\r') state = 3;
+                else if (state == 3 && b == '\n') break;
+                else state = 0;
+            }
+
+            String rawHeader = headerBytes.toString("UTF-8");
+            String[] lines = rawHeader.split("\r\n");
+            if (lines.length == 0) return;
+
+            String[] reqParts = lines[0].split(" ");
+            if (reqParts.length < 2) return;
+            String method = reqParts[0].toUpperCase(Locale.US);
+            String fullPath = reqParts[1];
+            String pathOnly = fullPath.contains("?") ? fullPath.substring(0, fullPath.indexOf('?')) : fullPath;
+
+            Map<String, String> headers = new HashMap<>();
+            for (int i = 1; i < lines.length; i++) {
+                int colon = lines[i].indexOf(':');
+                if (colon > 0) {
+                    headers.put(lines[i].substring(0, colon).trim().toLowerCase(Locale.US),
+                            lines[i].substring(colon + 1).trim());
+                }
+            }
+
+            OutputStream out = sock.getOutputStream();
+
+            if ("OPTIONS".equals(method)) {
+                sendSimpleResponse(out, 204, "text/plain", "");
+                return;
+            }
+
+            if ("GET".equals(method) && "/".equals(pathOnly)) {
+                if (!fullPath.contains("token=" + lanToken)) {
+                    sendSimpleResponse(out, 403, "text/plain", "Invalid Beam QR link");
+                    return;
+                }
+                String html = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                        + "<title>Beam Drop</title><style>body{margin:0;background:#09090b;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}"
+                        + ".c{width:100%;max-width:380px;border:1px solid #27272a;background:#111114;border-radius:24px;padding:24px;text-align:center}"
+                        + "label{display:block;background:#fff;color:#09090b;font-weight:700;padding:14px;border-radius:14px;cursor:pointer;margin-top:16px}"
+                        + "input{display:none}</style></head><body><div class='c'><h2>Send to " + deviceName.replace("<", "") + "</h2>"
+                        + "<p style='color:#a1a1aa;font-size:13px'>Direct Wi-Fi transfer to Downloads/Beam</p>"
+                        + "<label>Select Files<input id='f' type='file' multiple/></label><p id='s' style='font-size:12px;margin-top:12px'></p>"
+                        + "<script>const f=document.getElementById('f'),s=document.getElementById('s');f.onchange=async()=>{for(const x of f.files){s.textContent='Sending '+x.name;await new Promise(r=>{const h=new XMLHttpRequest();h.open('POST','/beam-upload');h.setRequestHeader('X-Beam-Token','" + lanToken + "');h.setRequestHeader('X-Beam-File-Name',encodeURIComponent(x.name));h.setRequestHeader('X-Beam-File-Size',String(x.size));h.setRequestHeader('X-Beam-Sender-Name','Wi-Fi Guest');h.upload.onprogress=e=>{if(e.lengthComputable)s.textContent=x.name+' '+Math.round(e.loaded/e.total*100)+'%'};h.onload=()=>{s.textContent='Sent '+x.name;r()};h.onerror=r;h.send(x)})}};</script></div></body></html>";
+                sendSimpleResponse(out, 200, "text/html; charset=utf-8", html);
+                return;
+            }
+
+            if ("POST".equals(method) && "/beam-upload".equals(pathOnly)) {
+                String token = headers.getOrDefault("x-beam-token", "");
+                if (!lanToken.equals(token)) {
+                    sendSimpleResponse(out, 403, "text/plain", "Unauthorized");
+                    return;
+                }
+                String fileName = sanitizeFileName(headers.getOrDefault("x-beam-file-name", "beam-file"));
+                long fileSize = 0;
+                try {
+                    fileSize = Long.parseLong(headers.getOrDefault("x-beam-file-size",
+                            headers.getOrDefault("content-length", "0")));
+                } catch (Exception ignored) {
+                }
+                String senderName = sanitizeFileName(headers.getOrDefault("x-beam-sender-name", "Peer Device"));
+                String tid = UUID.randomUUID().toString();
+                writeStreamToDownloads(in, fileSize, fileName, tid, "lan-peer", senderName, System.currentTimeMillis());
+                sendSimpleResponse(out, 200, "application/json", "{\"ok\":true}");
+                return;
+            }
+
+            sendSimpleResponse(out, 404, "text/plain", "Not found");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void sendSimpleResponse(OutputStream out, int status, String contentType, String body) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        String msg = status == 200 ? "OK" : status == 204 ? "No Content" : status == 403 ? "Forbidden" : "Not Found";
+        String hdr = "HTTP/1.1 " + status + " " + msg + "\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
+                + "Access-Control-Allow-Headers: X-Beam-Token, X-Beam-File-Name, X-Beam-File-Size, X-Beam-Sender-Name, X-Beam-Paired, Content-Type\r\n"
+                + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                + "Content-Type: " + contentType + "\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.UTF_8));
+        if (bytes.length > 0) out.write(bytes);
+        out.flush();
+    }
+
+    private void startUdpDiscovery() {
+        try {
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                multicastLock = wm.createMulticastLock("beam-discovery");
+                multicastLock.setReferenceCounted(true);
+                multicastLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Listener thread
+        executor.execute(() -> {
+            try {
+                udpSocket = new DatagramSocket(UDP_PORT);
+                udpSocket.setBroadcast(true);
+                byte[] buf = new byte[4096];
+                while (running && !udpSocket.isClosed()) {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    udpSocket.receive(pkt);
+                    String str = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                    JSONObject obj = new JSONObject(str);
+                    if (!"BEAM_V1".equals(obj.optString("magic"))) continue;
+                    String pid = obj.optString("deviceId");
+                    if (pid.isEmpty() || pid.equals(deviceId)) continue;
+                    String pRoom = obj.optString("roomCode");
+
+                    JSObject peer = new JSObject();
+                    peer.put("deviceId", pid);
+                    peer.put("name", obj.optString("name", "Peer Device"));
+                    peer.put("kind", obj.optString("kind", "desktop"));
+                    peer.put("roomCode", pRoom);
+                    peer.put("lanUrl", obj.optString("lanUrl"));
+                    peer.put("lanToken", obj.optString("lanToken"));
+                    peer.put("lastSeenAt", System.currentTimeMillis());
+                    lanPeers.put(pid, peer);
+                    emitPeers();
+                }
+            } catch (Exception ignored) {
+            }
+        });
+
+        // Beacon thread
+        executor.execute(() -> {
+            while (running) {
+                try {
+                    long now = System.currentTimeMillis();
+                    boolean removed = false;
+                    for (Map.Entry<String, JSObject> e : lanPeers.entrySet()) {
+                        if (now - e.getValue().optLong("lastSeenAt", 0) > 9000) {
+                            lanPeers.remove(e.getKey());
+                            removed = true;
+                        }
+                    }
+                    if (removed) emitPeers();
+
+                    if (!deviceId.isEmpty() && udpSocket != null && !udpSocket.isClosed()) {
+                        JSONObject payload = new JSONObject();
+                        payload.put("magic", "BEAM_V1");
+                        payload.put("deviceId", deviceId);
+                        payload.put("name", deviceName);
+                        payload.put("kind", deviceKind);
+                        payload.put("roomCode", roomCode);
+                        payload.put("lanUrl", getLanUrl());
+                        payload.put("lanToken", lanToken);
+                        byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                        DatagramPacket pkt = new DatagramPacket(
+                                bytes, bytes.length, InetAddress.getByName("255.255.255.255"), UDP_PORT);
+                        udpSocket.send(pkt);
+                    }
+                    Thread.sleep(2500);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private void stopLanThreads() {
+        running = false;
+        try {
+            if (httpServer != null) httpServer.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (udpSocket != null) udpSocket.close();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (multicastLock != null && multicastLock.isHeld()) multicastLock.release();
+        } catch (Exception ignored) {
+        }
+        executor.shutdownNow();
+    }
+}
