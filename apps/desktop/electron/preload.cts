@@ -23,6 +23,7 @@ export interface DesktopTransferEvent {
   bytesTransferred: number;
   speedBps: number;
   savedPath?: string;
+  sourcePath?: string;
   error?: string;
   createdAt: number;
 }
@@ -55,6 +56,10 @@ contextBridge.exposeInMainWorld("beamDesktop", {
     ipcRenderer.send("desktop:show-in-folder", filePath),
   deleteSavedFile: (filePath: string) =>
     ipcRenderer.invoke("desktop:delete-transfer-file", filePath) as Promise<{ ok: boolean; error?: string }>,
+  cancelTransfer: (transferId: string) =>
+    ipcRenderer.invoke("desktop:cancel-transfer", transferId) as Promise<boolean>,
+  getThumbnail: (filePath: string) =>
+    ipcRenderer.invoke("desktop:get-thumbnail", filePath) as Promise<string | null>,
   pickFiles: () => ipcRenderer.invoke("desktop:pick-files") as Promise<string[]>,
   getPathForFile: (file: File) => {
     try {
