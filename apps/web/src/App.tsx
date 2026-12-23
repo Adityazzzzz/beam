@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { BeamLogo } from "./components/BeamLogo";
+import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { QrDropModal } from "./components/QrDropModal";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
@@ -638,6 +639,29 @@ export default function App() {
 
         {tab === "drop" && (
           <div ref={dropStageRef} className="space-y-4">
+            {/* Interactive 3D Wolf Studio Banner */}
+            <div className="beam-stagger-card rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex items-center justify-between gap-4 shadow-sm">
+              <div className="space-y-1.5 min-w-0">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
+                  <Wifi className="w-3 h-3" />
+                  <span>Direct Cross-Device Studio</span>
+                </div>
+                <h1 className="text-lg sm:text-xl font-bold tracking-tight">
+                  Instant AirDrop for Web, Android &amp; Windows
+                </h1>
+                <p className="text-xs text-zinc-500 max-w-md leading-relaxed">
+                  Room <code className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">{profile.roomCode}</code> is live. Share photos, PDFs, or multi-GB movies directly across your devices.
+                </p>
+              </div>
+              <div className="flex items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/[0.1] via-zinc-950/10 to-sky-500/[0.08] dark:from-emerald-500/[0.12] dark:via-zinc-950/50 dark:to-sky-500/[0.08] border border-emerald-500/20 p-1 shrink-0">
+                <BeamMascot3D
+                  dark={dark}
+                  activeStreams={activeTransfers.length}
+                  className="w-24 h-24 sm:w-32 sm:h-32"
+                />
+              </div>
+            </div>
+
             {peers.length === 0 ? (
               <div className="beam-stagger-card relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-12 text-center space-y-4">
                 <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
