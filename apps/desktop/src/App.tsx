@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
+import gsap from "gsap";
 import {
   BeamSignalingClient,
+  computeHistoryStats,
   formatBytes,
   formatSpeed,
   loadOrCreateDeviceProfile,
@@ -20,23 +22,30 @@ import {
 } from "@beam/core";
 import {
   Activity,
+  ArrowDownLeft,
   ArrowUpRight,
+  Check,
+  Copy,
   FolderOpen,
   Globe,
+  HardDrive,
   Laptop,
   Minus,
   Moon,
   QrCode,
   Radio,
-  Settings2,
+  Settings,
   Shield,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Tablet,
+  UploadCloud,
   Wifi,
   X,
 } from "lucide-react";
+import { BeamScene3D } from "./components/BeamScene3D";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import type { DesktopIncomingPrompt, LanPeerBeacon } from "./types";
 
@@ -125,8 +134,10 @@ export default function App() {
   const [roomDraft, setRoomDraft] = useState(profile.roomCode);
   const [nameDraft, setNameDraft] = useState(profile.name);
   const [dragPeerId, setDragPeerId] = useState<string | null>(null);
+  const [copiedRoom, setCopiedRoom] = useState(false);
 
   const signalingRef = useRef<BeamSignalingClient | null>(null);
+  const dropStageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     localStorage.setItem(THEME_KEY, dark ? "1" : "0");
@@ -428,11 +439,30 @@ export default function App() {
   };
 
   const activeTransfers = transfers.filter((t) => !t.deletedAt && t.status === "transferring");
+  const visibleHistory = useMemo(() => transfers.filter((t) => !t.deletedAt), [transfers]);
+  const desktopStats = useMemo(() => computeHistoryStats(visibleHistory), [visibleHistory]);
+  const recentDrops = useMemo(() => visibleHistory.slice(0, 3), [visibleHistory]);
+
+  useEffect(() => {
+    if (tab !== "drop" || !dropStageRef.current) return;
+    const cards = dropStageRef.current.querySelectorAll(".beam-stagger-card");
+    if (cards.length === 0) return;
+    const anim = gsap.fromTo(
+      cards,
+      { y: 16, opacity: 0, scale: 0.97 },
+      { y: 0, opacity: 1, scale: 1, duration: 0.48, stagger: 0.06, ease: "power3.out", clearProps: "transform" }
+    );
+    return () => {
+      anim.kill();
+    };
+  }, [tab, mergedPeers.length]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-100 select-none overflow-hidden border border-zinc-200 dark:border-zinc-800/80">
-      {/* Sleek Stash-Style Top Bar */}
-      <header className="drag-region h-13 px-4 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-950 shrink-0">
+    <div className="relative h-screen w-screen flex flex-col bg-zinc-50 dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 select-none overflow-hidden border border-zinc-200 dark:border-zinc-800/80">
+      <BeamScene3D dark={dark} activeStreams={activeTransfers.length} peerCount={mergedPeers.length} />
+
+      {/* Sleek Top Bar */}
+      <header className="relative z-10 drag-region h-13 px-4 flex items-center justify-between border-b border-zinc-200/80 dark:border-zinc-800/70 bg-white/80 dark:bg-zinc-950/75 backdrop-blur-xl shrink-0">
         <div className="flex items-center gap-2.5">
           <BeamLogo size={26} />
           <span className="font-bold text-sm tracking-tight">Beam</span>
@@ -486,7 +516,7 @@ export default function App() {
             className="p-2 rounded-xl text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-zinc-800"
             title="Settings & Pairing"
           >
-            <Settings2 className="w-4 h-4" />
+            <Settings className="w-4 h-4" />
           </button>
 
           <button
@@ -510,8 +540,8 @@ export default function App() {
       </header>
 
       {/* Clean Pill Tabs */}
-      <div className="px-4 pt-3 pb-2 flex items-center justify-between gap-2 shrink-0">
-        <div className="inline-flex rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1">
+      <div className="relative z-10 px-4 pt-3 pb-2 flex items-center justify-between gap-2 shrink-0">
+        <div className="inline-flex rounded-2xl bg-zinc-200/70 dark:bg-zinc-900/85 backdrop-blur-md p-1 gap-1 border border-zinc-200/50 dark:border-white/5">
           {[
             { id: "drop" as HubTab, label: "Drop", badge: mergedPeers.length, Icon: Radio },
             { id: "transfers" as HubTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
@@ -549,109 +579,223 @@ export default function App() {
       </div>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto px-4 pb-5 pt-2 space-y-4">
+      <main className="relative z-10 flex-1 overflow-y-auto px-4 pb-6 pt-2 space-y-4">
         {tab === "drop" && (
-          <>
+          <div ref={dropStageRef} className="max-w-5xl mx-auto space-y-4">
+            {/* Hero Studio Strip (Fills the Desktop Canvas Cleanly) */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+              <div className="beam-stagger-card md:col-span-7 relative overflow-hidden rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-col justify-between gap-4 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
+                      <Sparkles className="w-3 h-3" />
+                      <span>Direct Multi-GB Wi-Fi Studio</span>
+                    </div>
+                    <h1 className="text-lg font-bold tracking-tight">
+                      Drop movies, photos &amp; docs to your devices
+                    </h1>
+                    <p className="text-xs text-zinc-500 leading-relaxed max-w-md">
+                      Zero cable, zero size cap. Drag any file onto a device below or scan your Wi-Fi QR from another phone.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(profile.roomCode);
+                      setCopiedRoom(true);
+                      window.setTimeout(() => setCopiedRoom(false), 1600);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-2xl border border-zinc-200 dark:border-white/10 bg-zinc-50/90 dark:bg-zinc-950/70 px-3 py-2 text-xs hover:border-emerald-500/40 transition"
+                  >
+                    <span className="text-zinc-500">Room</span>
+                    <code className="font-mono font-semibold text-zinc-900 dark:text-white">{profile.roomCode}</code>
+                    {copiedRoom ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-zinc-400" />}
+                  </button>
+
+                  {lanInfo && (
+                    <div className="inline-flex items-center gap-1.5 rounded-2xl border border-zinc-200 dark:border-white/10 bg-zinc-50/90 dark:bg-zinc-950/70 px-3 py-2 text-[11px] font-mono text-zinc-500">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>{lanInfo.lanUrl.replace(/^https?:\/\//, "")}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => window.beamDesktop?.openDownloadsDir()}
+                    className="inline-flex items-center gap-1.5 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-3.5 py-2 text-xs font-semibold hover:opacity-90 active:scale-95 transition ml-auto"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Downloads\Beam</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="beam-stagger-card md:col-span-5 rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-col justify-between gap-3 shadow-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Workspace Telemetry</span>
+                  <span className="text-[11px] font-medium text-emerald-500">
+                    {mergedPeers.length} online
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-2xl bg-zinc-100/80 dark:bg-zinc-950/70 p-3 border border-zinc-200/50 dark:border-white/5">
+                    <div className="text-[10px] text-zinc-500">Beamed</div>
+                    <div className="text-sm font-bold mt-0.5 truncate">{formatBytes(desktopStats.totalBytes)}</div>
+                  </div>
+                  <div className="rounded-2xl bg-zinc-100/80 dark:bg-zinc-950/70 p-3 border border-zinc-200/50 dark:border-white/5">
+                    <div className="text-[10px] text-zinc-500">Files</div>
+                    <div className="text-sm font-bold mt-0.5">{desktopStats.completedCount}</div>
+                  </div>
+                  <div className="rounded-2xl bg-zinc-100/80 dark:bg-zinc-950/70 p-3 border border-zinc-200/50 dark:border-white/5">
+                    <div className="text-[10px] text-zinc-500">Avg Speed</div>
+                    <div className="text-sm font-bold mt-0.5 text-emerald-500 truncate">
+                      {desktopStats.avgSpeedBps > 0 ? formatSpeed(desktopStats.avgSpeedBps) : "Wi-Fi Max"}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-1">
+                  <span className="truncate flex items-center gap-1.5">
+                    <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{lanInfo?.downloadsDir || "Downloads\\Beam"}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("transfers")}
+                    className="text-emerald-500 font-semibold hover:underline shrink-0 ml-2"
+                  >
+                    View History &rarr;
+                  </button>
+                </div>
+              </div>
+            </div>
+
             {mergedPeers.length === 0 ? (
-              <div className="relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-zinc-800/90 bg-gradient-to-b from-white to-zinc-50/80 dark:from-zinc-900/70 dark:to-zinc-950 p-10 text-center space-y-4">
+              <div className="beam-stagger-card relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-10 text-center space-y-4">
                 <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
                   <span className="absolute inset-0 rounded-full border border-emerald-500/35 beam-radar-ring" />
                   <span className="absolute inset-2 rounded-full border border-zinc-400/35 dark:border-zinc-600/50 beam-radar-ring" style={{ animationDelay: "0.7s" }} />
-                  <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg">
+                  <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg beam-float">
                     <Radio className="w-5 h-5" />
                   </div>
                 </div>
                 <div>
                   <h2 className="text-base font-semibold">Searching for Phone &amp; Tablet...</h2>
                   <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto leading-relaxed">
-                    Open <strong>Beam</strong> on your Android Phone or Tablet on the same Wi-Fi — they appear here automatically, or use <strong>Wi-Fi QR</strong>.
+                    Open <strong>Beam</strong> on your Android Phone or Tablet on the same Wi-Fi — they appear here automatically, or scan <strong>Wi-Fi QR</strong>.
                   </p>
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {mergedPeers.map((peer) => {
-                  const dragging = dragPeerId === peer.deviceId;
-                  return (
-                    <div
-                      key={peer.deviceId}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        setDragPeerId(peer.deviceId);
-                      }}
-                      onDragLeave={() => setDragPeerId(null)}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        setDragPeerId(null);
-                        const files = Array.from(e.dataTransfer.files || []);
-                        const paths = files
-                          .map((f) => window.beamDesktop?.getPathForFile(f) || "")
-                          .filter(Boolean);
-                        if (paths.length > 0) {
-                          void sendPathsToPeer(peer, paths);
-                        }
-                      }}
-                      className={`group relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 ${
-                        dragging
-                          ? "border-orange-500 bg-orange-500/10 scale-[1.01]"
-                          : peer.paired
-                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-white to-white dark:from-emerald-500/[0.08] dark:via-zinc-900/90 dark:to-zinc-950 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
-                            : "border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 hover:border-zinc-300 dark:hover:border-zinc-700 hover:-translate-y-0.5"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition ${
-                              peer.paired
-                                ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/30"
-                                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
-                            }`}
-                          >
-                            <DeviceIcon kind={peer.kind} />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="font-semibold text-sm truncate">{peer.name}</div>
-                            <div className="flex items-center gap-1.5 text-[11px] font-medium mt-0.5">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                              <span className={peer.lanUrl ? "text-emerald-500" : "text-zinc-500"}>
-                                {peer.lanUrl ? "Same Wi-Fi • Fast" : "Cloud P2P"}
-                              </span>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Connected Devices ({mergedPeers.length})
+                  </span>
+                  <span className="text-[11px] text-zinc-500">Drag &amp; drop onto any card</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {mergedPeers.map((peer) => {
+                    const dragging = dragPeerId === peer.deviceId;
+                    return (
+                      <div
+                        key={peer.deviceId}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragPeerId(peer.deviceId);
+                        }}
+                        onDragLeave={() => setDragPeerId(null)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setDragPeerId(null);
+                          const files = Array.from(e.dataTransfer.files || []);
+                          const paths = files
+                            .map((f) => window.beamDesktop?.getPathForFile(f) || "")
+                            .filter(Boolean);
+                          if (paths.length > 0) {
+                            void sendPathsToPeer(peer, paths);
+                          }
+                        }}
+                        className={`beam-stagger-card group relative overflow-hidden rounded-3xl border p-4.5 flex flex-col justify-between gap-3.5 transition-all duration-300 backdrop-blur-xl ${
+                          dragging
+                            ? "border-emerald-400 bg-emerald-500/15 scale-[1.02] shadow-2xl"
+                            : peer.paired
+                              ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.1] via-white/85 to-white/75 dark:from-emerald-500/[0.11] dark:via-zinc-900/80 dark:to-zinc-950/85 shadow-[0_14px_34px_-14px_rgba(16,185,129,0.3)] hover:-translate-y-1"
+                              : "border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 hover:border-zinc-300 dark:hover:border-white/25 hover:-translate-y-1"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="relative">
+                              <div
+                                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition ${
+                                  peer.paired
+                                    ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/30"
+                                    : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
+                                }`}
+                              >
+                                <DeviceIcon kind={peer.kind} className="w-5 h-5" />
+                              </div>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-sm truncate">{peer.name}</div>
+                              <div className="flex items-center gap-1.5 text-[11px] font-medium mt-0.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                <span className={peer.lanUrl ? "text-emerald-500" : "text-zinc-500"}>
+                                  {peer.lanUrl ? "Same Wi-Fi • Fast" : "Cloud P2P"}
+                                </span>
+                              </div>
                             </div>
                           </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleTrust(peer.deviceId)}
+                            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition ${
+                              peer.paired
+                                ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/25"
+                                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                            }`}
+                          >
+                            {peer.paired ? <ShieldCheck className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
+                            <span>{peer.paired ? "Trusted" : "Trust"}</span>
+                          </button>
+                        </div>
+
+                        <div
+                          onClick={() => void handlePickAndSend(peer)}
+                          className={`rounded-2xl border border-dashed px-3 py-3 text-center text-[11px] transition cursor-pointer ${
+                            dragging
+                              ? "border-emerald-400 bg-emerald-500/15 text-emerald-400 font-semibold"
+                              : "border-zinc-300/80 dark:border-white/10 text-zinc-500 hover:border-emerald-500/40 hover:text-zinc-900 dark:hover:text-white"
+                          }`}
+                        >
+                          <UploadCloud className="w-4 h-4 mx-auto mb-1 opacity-75" />
+                          <span>{dragging ? "Release to Beam Now!" : "Drag files here"}</span>
                         </div>
 
                         <button
                           type="button"
-                          onClick={() => toggleTrust(peer.deviceId)}
-                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition ${
-                            peer.paired
-                              ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/25"
-                              : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                          }`}
+                          onClick={() => void handlePickAndSend(peer)}
+                          className="w-full flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 py-2.5 text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition shadow-sm"
                         >
-                          {peer.paired ? <ShieldCheck className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
-                          <span>{peer.paired ? "Trusted" : "Trust"}</span>
+                          <ArrowUpRight className="w-4 h-4" />
+                          <span>Choose Files / Movies</span>
                         </button>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => void handlePickAndSend(peer)}
-                        className="w-full flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 py-2.5 text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition shadow-sm"
-                      >
-                        <ArrowUpRight className="w-4 h-4" />
-                        <span>{dragging ? "Drop to Send!" : "Drop or Choose Files"}</span>
-                      </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )}
 
             {activeTransfers.length > 0 && (
               <div className="space-y-2 pt-1">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
                   Streaming Now
                 </div>
                 {activeTransfers.map((t) => {
@@ -662,7 +806,7 @@ export default function App() {
                   return (
                     <div
                       key={t.id}
-                      className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-1.5"
+                      className="rounded-2xl border border-zinc-200 dark:border-white/10 bg-white/85 dark:bg-zinc-900/80 backdrop-blur-md p-3 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold truncate">{t.fileName}</span>
@@ -687,7 +831,48 @@ export default function App() {
                 })}
               </div>
             )}
-          </>
+
+            {recentDrops.length > 0 && (
+              <div className="beam-stagger-card space-y-2 pt-1">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Recent Drops
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("transfers")}
+                    className="text-[11px] font-semibold text-emerald-500 hover:underline"
+                  >
+                    Open Masonry Grid &rarr;
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {recentDrops.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setTab("transfers")}
+                      className="text-left rounded-2xl border border-zinc-200/80 dark:border-white/10 bg-white/75 dark:bg-zinc-900/65 backdrop-blur-md p-3 hover:border-emerald-500/40 transition flex items-center gap-2.5 min-w-0"
+                    >
+                      <div className="w-8 h-8 rounded-xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                        {t.direction === "send" ? (
+                          <ArrowUpRight className="w-4 h-4 text-amber-500" />
+                        ) : (
+                          <ArrowDownLeft className="w-4 h-4 text-emerald-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold truncate">{t.fileName}</div>
+                        <div className="text-[10px] text-zinc-500 truncate">
+                          {t.peerName} &bull; {formatBytes(t.fileSize || t.bytesTransferred)}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {tab === "transfers" && (
