@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BeamSignalingClient,
   WebRTCTransferManager,
   formatBytes,
   formatSpeed,
   loadOrCreateDeviceProfile,
+  loadTransferHistory,
+  mergeTransferUpdate,
   newUuid,
   normalizeRoomCode,
   saveDeviceProfile,
-  type ClipboardEntry,
+  saveTransferHistory,
   type DeviceKind,
   type LocalDeviceProfile,
   type PeerDevice,
@@ -17,21 +19,12 @@ import {
 } from "@beam/core";
 import {
   Activity,
-  ArrowDownToLine,
   ArrowUpRight,
-  Check,
-  Clipboard,
-  Copy,
-  ExternalLink,
-  FileText,
-  Film,
   Globe,
-  Image as ImageIcon,
   Laptop,
   Moon,
   QrCode,
   Radio,
-  Send,
   Settings2,
   Smartphone,
   Sun,
@@ -41,12 +34,14 @@ import {
 } from "lucide-react";
 import { BeamLogo } from "./components/BeamLogo";
 import { QrDropModal } from "./components/QrDropModal";
+import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 
-type WebTab = "drop" | "clipboard" | "transfers";
+type WebTab = "drop" | "transfers";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
 const THEME_KEY = "beam_web_dark_v1";
+const HISTORY_KEY = "beam_web_history_v1";
 
 function DeviceIcon({ kind, className = "w-5 h-5" }: { kind: DeviceKind; className?: string }) {
   switch (kind) {
@@ -60,13 +55,6 @@ function DeviceIcon({ kind, className = "w-5 h-5" }: { kind: DeviceKind; classNa
     default:
       return <Globe className={className} />;
   }
-}
-
-function FileTypeIcon({ name }: { name: string }) {
-  const lower = name.toLowerCase();
-  if (/\.(mp4|mkv|mov|avi|webm)$/.test(lower)) return <Film className="w-4 h-4 text-amber-500" />;
-  if (/\.(jpg|jpeg|png|webp|gif|heic)$/.test(lower)) return <ImageIcon className="w-4 h-4 text-sky-500" />;
-  return <FileText className="w-4 h-4 text-zinc-400" />;
 }
 
 export default function App() {
@@ -96,16 +84,15 @@ export default function App() {
   autoAcceptRef.current = autoAcceptPaired;
 
   const [peers, setPeers] = useState<PeerDevice[]>([]);
-  const [clipboardItems, setClipboardItems] = useState<ClipboardEntry[]>([]);
-  const [clipInput, setClipInput] = useState("");
-  const [transfers, setTransfers] = useState<TransferItem[]>([]);
+  const peersRef = useRef<PeerDevice[]>([]);
+  peersRef.current = peers;
+  const [transfers, setTransfers] = useState<TransferItem[]>(() => loadTransferHistory(HISTORY_KEY));
   const [incomingOffers, setIncomingOffers] = useState<PendingIncomingOffer[]>([]);
   const [status, setStatus] = useState<"offline" | "connecting" | "connected">("offline");
   const [showQr, setShowQr] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [roomDraft, setRoomDraft] = useState(profile.roomCode);
   const [nameDraft, setNameDraft] = useState(profile.name);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [dragPeerId, setDragPeerId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -118,23 +105,19 @@ export default function App() {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
 
+  useEffect(() => {
+    saveTransferHistory(HISTORY_KEY, transfers);
+  }, [transfers]);
+
   const upsertTransfer = useCallback((item: TransferItem) => {
-    setTransfers((prev) => {
-      const idx = prev.findIndex((t) => t.id === item.id);
-      if (idx >= 0) return prev.map((t) => (t.id === item.id ? { ...t, ...item } : t));
-      return [item, ...prev].slice(0, 35);
-    });
+    const peer = peersRef.current.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    const enriched = peer && !item.peerKind ? { ...item, peerKind: peer.kind } : item;
+    setTransfers((prev) => mergeTransferUpdate(prev, enriched));
   }, []);
 
   useEffect(() => {
     const sig = new BeamSignalingClient(SUPABASE_URL, SUPABASE_KEY, profile, {
       onPeersChange: setPeers,
-      onClipboardItem: (entry) => {
-        setClipboardItems((prev) =>
-          prev.some((x) => x.id === entry.id) ? prev : [entry, ...prev].slice(0, 30)
-        );
-      },
-      onClipboardHistory: setClipboardItems,
       onSignal: (signal) => {
         void rtcRef.current?.handleSignal(signal);
       },
@@ -273,21 +256,6 @@ export default function App() {
     }
   };
 
-  const handleSendClipboard = async (textOverride?: string) => {
-    const val = (textOverride ?? clipInput).trim();
-    if (!val || !signalingRef.current) return;
-    const entry = await signalingRef.current.sendClipboard(val);
-    setClipboardItems((prev) => [entry, ...prev].slice(0, 30));
-    if (!textOverride) setClipInput("");
-  };
-
-  const handlePasteAndBeam = async () => {
-    try {
-      const clip = await navigator.clipboard.readText();
-      if (clip.trim()) await handleSendClipboard(clip);
-    } catch {}
-  };
-
   const saveSettings = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = nameDraft.trim() || profile.name;
@@ -298,12 +266,46 @@ export default function App() {
     setShowSettings(false);
   };
 
-  const visibleClipboard = useMemo(() => {
-    const now = Date.now();
-    return clipboardItems.filter((c) => Date.parse(c.expiresAt) > now);
-  }, [clipboardItems]);
+  const handleSoftDelete = (id: string) => {
+    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
+  };
 
-  const activeTransfers = transfers.filter((t) => t.status === "transferring");
+  const handleRestore = (id: string) => {
+    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleHardDelete = (id: string) => {
+    setTransfers((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (target?.downloadUrl) URL.revokeObjectURL(target.downloadUrl);
+      return prev.filter((t) => t.id !== id);
+    });
+  };
+
+  const handleClearVisible = (ids: string[]) => {
+    const setIds = new Set(ids);
+    const now = Date.now();
+    setTransfers((prev) =>
+      prev.map((t) =>
+        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+      )
+    );
+  };
+
+  const handleRestoreAllTrash = () => {
+    setTransfers((prev) => prev.map((t) => (t.deletedAt ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleEmptyTrash = () => {
+    setTransfers((prev) => {
+      for (const t of prev) {
+        if (t.deletedAt && t.downloadUrl) URL.revokeObjectURL(t.downloadUrl);
+      }
+      return prev.filter((t) => !t.deletedAt);
+    });
+  };
+
+  const activeTransfers = transfers.filter((t) => !t.deletedAt && t.status === "transferring");
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-100 flex flex-col">
@@ -370,7 +372,6 @@ export default function App() {
           <div className="inline-flex rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1">
             {[
               { id: "drop" as WebTab, label: "Drop", badge: peers.length, Icon: Radio },
-              { id: "clipboard" as WebTab, label: "Clipboard", badge: visibleClipboard.length, Icon: Clipboard },
               { id: "transfers" as WebTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
             ].map(({ id, label, badge, Icon }) => {
               const active = tab === id;
@@ -534,146 +535,16 @@ export default function App() {
           </>
         )}
 
-        {tab === "clipboard" && (
-          <div className="max-w-2xl mx-auto space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-zinc-500">
-                Beamed links, OTPs &amp; snippets auto-expire after 10 minutes
-              </p>
-              <button
-                type="button"
-                onClick={() => void handlePasteAndBeam()}
-                className="rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-3.5 py-2 text-xs font-semibold shrink-0"
-              >
-                Paste &amp; Beam
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendClipboard();
-              }}
-              className="flex gap-2"
-            >
-              <input
-                type="text"
-                value={clipInput}
-                onChange={(e) => setClipInput(e.target.value)}
-                placeholder="Send a link, OTP, or note..."
-                className="flex-1 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-3 text-sm outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-4 py-3 text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Beam</span>
-              </button>
-            </form>
-
-            <div className="space-y-2">
-              {visibleClipboard.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-                  No active clips yet.
-                </div>
-              ) : (
-                visibleClipboard.map((c) => (
-                  <div
-                    key={c.id}
-                    className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3.5 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[10px] text-zinc-500 mb-0.5 font-medium">{c.senderName}</div>
-                      <p className="text-sm break-all line-clamp-3">{c.content}</p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {c.kind === "link" && (
-                        <a
-                          href={c.content}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800"
-                        >
-                          <ExternalLink className="w-4 h-4" />
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(c.content);
-                            setCopiedId(c.id);
-                            window.setTimeout(() => setCopiedId(null), 1500);
-                          } catch {}
-                        }}
-                        className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800"
-                      >
-                        {copiedId === c.id ? (
-                          <Check className="w-4 h-4 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
         {tab === "transfers" && (
-          <div className="max-w-2xl mx-auto space-y-2.5">
-            {transfers.length === 0 ? (
-              <div className="rounded-3xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center text-xs text-zinc-500">
-                No file transfers yet.
-              </div>
-            ) : (
-              transfers.map((t) => {
-                const pct =
-                  t.fileSize > 0
-                    ? Math.min(100, Math.round((t.bytesTransferred / t.fileSize) * 100))
-                    : 0;
-                return (
-                  <div
-                    key={t.id}
-                    className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileTypeIcon name={t.fileName} />
-                        <div className="min-w-0">
-                          <div className="font-semibold truncate">{t.fileName}</div>
-                          <div className="text-[11px] text-zinc-500">
-                            {t.direction === "send" ? "To" : "From"} {t.peerName} &bull; {formatBytes(t.fileSize)}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="font-semibold text-emerald-500 shrink-0">
-                        {t.status === "transferring" ? `${pct}% (${formatSpeed(t.speedBps)})` : t.status}
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500"
-                        style={{ width: `${t.status === "completed" ? 100 : pct}%` }}
-                      />
-                    </div>
-                    {t.downloadUrl && (
-                      <a
-                        href={t.downloadUrl}
-                        download={t.fileName}
-                        className="inline-flex items-center gap-1 text-xs text-emerald-500 hover:underline"
-                      >
-                        <ArrowDownToLine className="w-3.5 h-3.5" /> Save file
-                      </a>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
+          <TransferHistoryPanel
+            transfers={transfers}
+            onSoftDelete={handleSoftDelete}
+            onRestore={handleRestore}
+            onHardDelete={handleHardDelete}
+            onClearVisible={handleClearVisible}
+            onRestoreAllTrash={handleRestoreAllTrash}
+            onEmptyTrash={handleEmptyTrash}
+          />
         )}
       </main>
 
