@@ -33,6 +33,7 @@ import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -106,19 +107,35 @@ public class BeamNativePlugin extends Plugin {
         notifyListeners("beamLanPeers", wrapper);
     }
 
+    private boolean isSkippedAndroidInterface(String ifName) {
+        String lower = ifName != null ? ifName.toLowerCase(Locale.US) : "";
+        return lower.startsWith("rmnet") || lower.startsWith("ccmni")
+                || lower.startsWith("tun") || lower.startsWith("ppp") || lower.startsWith("dummy");
+    }
+
+    private boolean isPreferredWifiOrHotspot(String ifName) {
+        String lower = ifName != null ? ifName.toLowerCase(Locale.US) : "";
+        return lower.startsWith("wlan") || lower.startsWith("ap")
+                || lower.startsWith("swlan") || lower.startsWith("softap")
+                || lower.startsWith("wifi") || lower.startsWith("rndis") || lower.startsWith("eth");
+    }
+
     private String getLocalIpv4() {
+        String fallback = null;
         try {
             for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!nif.isUp() || nif.isLoopback()) continue;
+                if (!nif.isUp() || nif.isLoopback() || isSkippedAndroidInterface(nif.getName())) continue;
+                boolean preferred = isPreferredWifiOrHotspot(nif.getName());
                 for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
-                        return addr.getHostAddress();
+                        if (preferred) return addr.getHostAddress();
+                        if (fallback == null) fallback = addr.getHostAddress();
                     }
                 }
             }
         } catch (Exception ignored) {
         }
-        return "127.0.0.1";
+        return fallback != null ? fallback : "127.0.0.1";
     }
 
     private String getLanUrl() {
@@ -563,6 +580,44 @@ public class BeamNativePlugin extends Plugin {
                 return;
             }
 
+            if ("POST".equals(method) && "/beam-hello".equals(pathOnly)) {
+                int len = 0;
+                try {
+                    len = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+                } catch (Exception ignored) {
+                }
+                if (len > 0 && len < 16384) {
+                    byte[] bodyBytes = new byte[len];
+                    int readTotal = 0;
+                    while (readTotal < len) {
+                        int n = in.read(bodyBytes, readTotal, len - readTotal);
+                        if (n == -1) break;
+                        readTotal += n;
+                    }
+                    try {
+                        JSONObject obj = new JSONObject(new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8));
+                        if ("BEAM_V1".equals(obj.optString("magic"))) {
+                            String pid = obj.optString("deviceId");
+                            if (!pid.isEmpty() && !pid.equals(deviceId)) {
+                                JSObject peer = new JSObject();
+                                peer.put("deviceId", pid);
+                                peer.put("name", obj.optString("name", "Peer Device"));
+                                peer.put("kind", obj.optString("kind", "desktop"));
+                                peer.put("roomCode", obj.optString("roomCode"));
+                                peer.put("lanUrl", obj.optString("lanUrl"));
+                                peer.put("lanToken", obj.optString("lanToken"));
+                                peer.put("lastSeenAt", System.currentTimeMillis());
+                                lanPeers.put(pid, peer);
+                                emitPeers();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                sendSimpleResponse(out, 200, "application/json", "{\"ok\":true}");
+                return;
+            }
+
             if ("POST".equals(method) && "/beam-upload".equals(pathOnly)) {
                 String token = headers.getOrDefault("x-beam-token", "");
                 if (!lanToken.equals(token)) {
@@ -638,8 +693,14 @@ public class BeamNativePlugin extends Plugin {
                     peer.put("lanUrl", obj.optString("lanUrl"));
                     peer.put("lanToken", obj.optString("lanToken"));
                     peer.put("lastSeenAt", System.currentTimeMillis());
+                    boolean isNew = !lanPeers.containsKey(pid);
                     lanPeers.put(pid, peer);
                     emitPeers();
+
+                    String peerLanUrl = obj.optString("lanUrl");
+                    if (isNew && !peerLanUrl.isEmpty() && !deviceId.isEmpty()) {
+                        executor.execute(() -> sendHttpHello(peerLanUrl));
+                    }
                 }
             } catch (Exception ignored) {
             }
@@ -669,15 +730,58 @@ public class BeamNativePlugin extends Plugin {
                         payload.put("lanUrl", getLanUrl());
                         payload.put("lanToken", lanToken);
                         byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-                        DatagramPacket pkt = new DatagramPacket(
-                                bytes, bytes.length, InetAddress.getByName("255.255.255.255"), UDP_PORT);
-                        udpSocket.send(pkt);
+                        for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                            if (!nif.isUp() || nif.isLoopback() || isSkippedAndroidInterface(nif.getName())) continue;
+                            for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                                InetAddress bcast = ia.getBroadcast();
+                                if (bcast != null) {
+                                    try {
+                                        udpSocket.send(new DatagramPacket(bytes, bytes.length, bcast, UDP_PORT));
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                            }
+                        }
+                        try {
+                            udpSocket.send(new DatagramPacket(
+                                    bytes, bytes.length, InetAddress.getByName("255.255.255.255"), UDP_PORT));
+                        } catch (Exception ignored) {
+                        }
                     }
                     Thread.sleep(2500);
                 } catch (Exception ignored) {
                 }
             }
         });
+    }
+
+    private void sendHttpHello(String peerLanUrl) {
+        try {
+            String base = peerLanUrl.endsWith("/") ? peerLanUrl.substring(0, peerLanUrl.length() - 1) : peerLanUrl;
+            JSONObject payload = new JSONObject();
+            payload.put("magic", "BEAM_V1");
+            payload.put("deviceId", deviceId);
+            payload.put("name", deviceName);
+            payload.put("kind", deviceKind);
+            payload.put("roomCode", roomCode);
+            payload.put("lanUrl", getLanUrl());
+            payload.put("lanToken", lanToken);
+            byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+
+            HttpURLConnection conn = (HttpURLConnection) new URL(base + "/beam-hello").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(4000);
+            conn.setFixedLengthStreamingMode(bytes.length);
+            conn.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(bytes);
+                out.flush();
+            }
+            conn.getResponseCode();
+            conn.disconnect();
+        } catch (Exception ignored) {
+        }
     }
 
     private void stopLanThreads() {
