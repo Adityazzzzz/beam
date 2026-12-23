@@ -41,7 +41,10 @@ export interface TransferItem {
   avgSpeedBps?: number;
   durationMs?: number;
   savedPath?: string;
+  sourcePath?: string;
   localUri?: string;
+  sourceUri?: string;
+  thumbDataUrl?: string;
   downloadUrl?: string;
   error?: string;
   createdAt: number;
