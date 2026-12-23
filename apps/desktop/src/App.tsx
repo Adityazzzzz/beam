@@ -45,6 +45,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import type { DesktopIncomingPrompt, LanPeerBeacon } from "./types";
@@ -138,6 +139,7 @@ export default function App() {
 
   const signalingRef = useRef<BeamSignalingClient | null>(null);
   const dropStageRef = useRef<HTMLDivElement | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     localStorage.setItem(THEME_KEY, dark ? "1" : "0");
@@ -579,14 +581,14 @@ export default function App() {
       </div>
 
       {/* Main Content */}
-      <main className="relative z-10 flex-1 overflow-y-auto px-4 pb-6 pt-2 space-y-4">
+      <main ref={mainScrollRef} className="relative z-10 flex-1 overflow-y-auto px-4 pb-6 pt-2 space-y-4">
         {tab === "drop" && (
           <div ref={dropStageRef} className="max-w-5xl mx-auto space-y-4">
             {/* Hero Studio Strip (Fills the Desktop Canvas Cleanly) */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
               <div className="beam-stagger-card md:col-span-7 relative overflow-hidden rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-col justify-between gap-4 shadow-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-1.5 min-w-0">
                     <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
                       <Sparkles className="w-3 h-3" />
                       <span>Direct Multi-GB Wi-Fi Studio</span>
@@ -597,6 +599,15 @@ export default function App() {
                     <p className="text-xs text-zinc-500 leading-relaxed max-w-md">
                       Zero cable, zero size cap. Drag any file onto a device below or scan your Wi-Fi QR from another phone.
                     </p>
+                  </div>
+
+                  <div className="hidden sm:flex items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/[0.1] via-zinc-950/10 to-sky-500/[0.08] dark:from-emerald-500/[0.12] dark:via-zinc-950/50 dark:to-sky-500/[0.08] border border-emerald-500/20 p-1 shrink-0">
+                    <BeamMascot3D
+                      dark={dark}
+                      activeStreams={activeTransfers.length}
+                      scrollContainerRef={mainScrollRef}
+                      className="w-28 h-28 lg:w-32 lg:h-32"
+                    />
                   </div>
                 </div>
 
