@@ -366,16 +366,53 @@ export default function App() {
   };
 
   const handleSoftDelete = (id: string) => {
-    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
+    const target = transfers.find((t) => t.id === id);
+    if (target && (target.status === "transferring" || target.status === "pending-accept")) {
+      handleCancelTransfer(id);
+    }
+    setTransfers((prev) =>
+      prev.map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              status:
+                t.status === "transferring" || t.status === "pending-accept" ? "failed" : t.status,
+              error:
+                t.status === "transferring" || t.status === "pending-accept"
+                  ? "Cancelled & removed"
+                  : t.error,
+              speedBps: 0,
+              deletedAt: Date.now(),
+            }
+          : t
+      )
+    );
     flashToast("Moved to Removed");
   };
 
   const handleSoftDeleteMany = (ids: string[]) => {
     const setIds = new Set(ids);
     const now = Date.now();
+    for (const t of transfers) {
+      if (setIds.has(t.id) && (t.status === "transferring" || t.status === "pending-accept")) {
+        handleCancelTransfer(t.id);
+      }
+    }
     setTransfers((prev) =>
       prev.map((t) =>
-        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+        setIds.has(t.id)
+          ? {
+              ...t,
+              status:
+                t.status === "transferring" || t.status === "pending-accept" ? "failed" : t.status,
+              error:
+                t.status === "transferring" || t.status === "pending-accept"
+                  ? "Cancelled & removed"
+                  : t.error,
+              speedBps: 0,
+              deletedAt: now,
+            }
+          : t
       )
     );
     flashToast(`Moved ${ids.length} item(s) to Removed`);
@@ -394,6 +431,9 @@ export default function App() {
 
   const handleHardDelete = async (id: string, deleteDeviceFile: boolean) => {
     const target = transfers.find((t) => t.id === id);
+    if (target && (target.status === "transferring" || target.status === "pending-accept")) {
+      handleCancelTransfer(id);
+    }
     if (deleteDeviceFile && target && (target.localUri || target.savedPath)) {
       await deleteNativeSavedFile({ localUri: target.localUri, savedPath: target.savedPath });
     }
@@ -402,6 +442,11 @@ export default function App() {
 
   const handleHardDeleteMany = async (ids: string[], deleteDeviceFiles: boolean) => {
     const setIds = new Set(ids);
+    for (const t of transfers) {
+      if (setIds.has(t.id) && (t.status === "transferring" || t.status === "pending-accept")) {
+        handleCancelTransfer(t.id);
+      }
+    }
     if (deleteDeviceFiles) {
       for (const t of transfers) {
         if (setIds.has(t.id) && t.direction === "receive" && t.status === "completed" && (t.localUri || t.savedPath)) {
@@ -573,7 +618,7 @@ export default function App() {
           </div>
         </aside>
 
-        <main className="flex-1 overflow-y-auto px-4 pt-4 pb-24 space-y-4">
+        <main className="flex-1 overflow-y-auto px-4 pt-4 pb-28 space-y-4">
           {toast && (
             <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 px-4 py-2.5 text-xs font-medium text-center">
               {toast}
@@ -623,11 +668,12 @@ export default function App() {
               />
 
               {mergedPeers.length === 0 ? (
-                <div className="rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-8 text-center space-y-4">
-                  <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
-                    <span className="absolute inset-0 rounded-full border-2 border-zinc-400/50 dark:border-zinc-600 beam-radar-ring" />
-                    <div className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center">
-                      <Radio className="w-6 h-6" />
+                <div className="relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-zinc-800/90 bg-gradient-to-b from-white to-zinc-50/80 dark:from-zinc-900/70 dark:to-zinc-950 p-8 text-center space-y-4">
+                  <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                    <span className="absolute inset-0 rounded-full border border-emerald-500/35 beam-radar-ring" />
+                    <span className="absolute inset-2 rounded-full border border-zinc-400/35 dark:border-zinc-600/50 beam-radar-ring" style={{ animationDelay: "0.7s" }} />
+                    <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg">
+                      <Radio className="w-5 h-5" />
                     </div>
                   </div>
                   <div>
@@ -661,22 +707,34 @@ export default function App() {
                     </h2>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                     {mergedPeers.map((peer) => (
                       <div
                         key={peer.deviceId}
-                        className="rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-4 flex flex-col justify-between gap-4 shadow-sm"
+                        className={`relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                          peer.paired
+                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-white to-white dark:from-emerald-500/[0.08] dark:via-zinc-900/90 dark:to-zinc-950 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
+                            : "border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 shadow-sm"
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                            <div
+                              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition ${
+                                peer.paired
+                                  ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/30"
+                                  : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
+                              }`}
+                            >
                               <DeviceIcon kind={peer.kind} />
                             </div>
                             <div className="min-w-0">
                               <div className="font-semibold text-sm truncate">{peer.name}</div>
-                              <div className="flex items-center gap-1.5 text-[11px] text-emerald-500 font-medium mt-0.5">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                <span>{peer.lanUrl ? "Same Wi-Fi • Fast" : "Cloud P2P"}</span>
+                              <div className="flex items-center gap-1.5 text-[11px] font-medium mt-0.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                <span className={peer.lanUrl ? "text-emerald-500" : "text-zinc-500"}>
+                                  {peer.lanUrl ? "Same Wi-Fi • Fast" : "Cloud P2P"}
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -684,9 +742,9 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => toggleTrust(peer.deviceId)}
-                            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold transition ${
                               peer.paired
-                                ? "bg-emerald-500/15 text-emerald-500"
+                                ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/25"
                                 : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
                             }`}
                           >
@@ -702,7 +760,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void handleTapPeer(peer)}
-                          className="w-full flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 py-3 text-xs font-semibold active:scale-[0.98] transition"
+                          className="w-full flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 py-3 text-xs font-semibold active:scale-[0.98] transition shadow-sm"
                         >
                           <ArrowUpRight className="w-4 h-4" />
                           <span>
@@ -787,8 +845,11 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Nav */}
-      <nav className="md:hidden safe-bottom shrink-0 grid grid-cols-2 border-t border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur px-2 pt-1.5">
+      {/* Smooth Floating Pill Dock (Bottom Nav) */}
+      <nav
+        aria-label="Primary navigation"
+        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-[#16161a]/95 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all duration-300"
+      >
         {navItems.map(({ id, label, badge, Icon }) => {
           const active = tab === id;
           return (
@@ -796,24 +857,48 @@ export default function App() {
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`flex flex-col items-center justify-center py-1.5 rounded-xl transition ${
+              aria-label={label}
+              className={`relative w-12 h-11 rounded-full flex items-center justify-center transition-all duration-300 ease-out active:scale-90 ${
                 active
-                  ? "text-zinc-950 dark:text-white font-semibold"
-                  : "text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
+                  ? "bg-orange-600 text-white shadow-[0_6px_20px_-4px_rgba(234,88,12,0.75)] scale-105"
+                  : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5"
               }`}
             >
-              <div className="relative">
-                <Icon className="w-5 h-5" />
-                {badge !== undefined && badge > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[10px] font-bold text-black flex items-center justify-center">
-                    {badge}
-                  </span>
-                )}
-              </div>
-              <span className="text-[10px] mt-1">{label}</span>
+              <Icon className="w-5 h-5" />
+              {badge !== undefined && badge > 0 && (
+                <span
+                  className={`absolute top-1.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center transition ${
+                    active ? "bg-white text-orange-600" : "bg-orange-500 text-white"
+                  }`}
+                >
+                  {badge}
+                </span>
+              )}
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setShowQrSheet(true)}
+          aria-label="Wi-Fi QR Drop"
+          className="relative w-12 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
+        >
+          <QrCode className="w-5 h-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setNameDraft(profile.name);
+            setRoomDraft(profile.roomCode);
+            setShowSettingsSheet(true);
+          }}
+          aria-label="Settings"
+          className="relative w-12 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
+        >
+          <Settings2 className="w-5 h-5" />
+        </button>
       </nav>
 
       {/* QR Drop Sheet */}
