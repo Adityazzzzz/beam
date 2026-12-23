@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import gsap from "gsap";
 import {
   BeamSignalingClient,
   WebRTCTransferManager,
@@ -27,7 +28,7 @@ import {
   Moon,
   QrCode,
   Radio,
-  Settings2,
+  Settings,
   Smartphone,
   Sun,
   Tablet,
@@ -35,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { BeamLogo } from "./components/BeamLogo";
+import { BeamScene3D } from "./components/BeamScene3D";
 import { QrDropModal } from "./components/QrDropModal";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 
@@ -59,17 +61,17 @@ async function createImageThumbnail(blob: Blob, fileName: string): Promise<strin
     const img = new Image();
     img.onload = () => {
       try {
-        const size = 96;
+        const maxSide = 512;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
         const canvas = document.createElement("canvas");
-        canvas.width = size;
-        canvas.height = size;
+        canvas.width = w;
+        canvas.height = h;
         const ctx = canvas.getContext("2d");
         if (ctx) {
-          const scale = Math.max(size / img.width, size / img.height);
-          const w = img.width * scale;
-          const h = img.height * scale;
-          ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
-          resolve(canvas.toDataURL("image/jpeg", 0.72));
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.88));
         } else {
           resolve(undefined);
         }
@@ -509,10 +511,27 @@ export default function App() {
     peers.some((p) => p.deviceId === item.peerId || p.name === item.peerName);
 
   const activeTransfers = transfers.filter((t) => !t.deletedAt && t.status === "transferring");
+  const dropStageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (tab !== "drop" || !dropStageRef.current) return;
+    const cards = dropStageRef.current.querySelectorAll(".beam-stagger-card");
+    if (cards.length === 0) return;
+    const anim = gsap.fromTo(
+      cards,
+      { y: 16, opacity: 0, scale: 0.97 },
+      { y: 0, opacity: 1, scale: 1, duration: 0.45, stagger: 0.06, ease: "power3.out", clearProps: "transform" }
+    );
+    return () => {
+      anim.kill();
+    };
+  }, [tab, peers.length]);
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-100 flex flex-col">
-      <header className="border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur sticky top-0 z-30">
+    <div className="relative min-h-screen bg-zinc-50 dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 flex flex-col overflow-x-hidden">
+      <BeamScene3D dark={dark} activeStreams={activeTransfers.length} peerCount={peers.length} />
+
+      <header className="border-b border-zinc-200/80 dark:border-zinc-800/70 bg-white/85 dark:bg-[#09090b]/80 backdrop-blur-xl sticky top-0 z-30">
         <div className="max-w-4xl mx-auto px-4 h-15 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <BeamLogo size={28} />
@@ -563,13 +582,13 @@ export default function App() {
               className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
               aria-label="Settings"
             >
-              <Settings2 className="w-4 h-4" />
+              <Settings className="w-4 h-4" />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-4xl w-full mx-auto px-4 py-6 space-y-5 flex-1">
+      <main className="relative z-10 max-w-4xl w-full mx-auto px-4 py-6 space-y-5 flex-1">
         {/* Clean Pill Navigation */}
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1">
@@ -618,13 +637,13 @@ export default function App() {
         />
 
         {tab === "drop" && (
-          <>
+          <div ref={dropStageRef} className="space-y-4">
             {peers.length === 0 ? (
-              <div className="relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-zinc-800/90 bg-gradient-to-b from-white to-zinc-50/80 dark:from-zinc-900/70 dark:to-zinc-950 p-12 text-center space-y-4">
+              <div className="beam-stagger-card relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-12 text-center space-y-4">
                 <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
                   <span className="absolute inset-0 rounded-full border border-emerald-500/35 beam-pulse" />
                   <span className="absolute inset-2 rounded-full border border-zinc-400/30 dark:border-zinc-600/50 beam-pulse" style={{ animationDelay: "0.7s" }} />
-                  <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg">
+                  <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg beam-float">
                     <Radio className="w-5 h-5" />
                   </div>
                 </div>
@@ -671,12 +690,12 @@ export default function App() {
                           void sendFilesToPeer(peer, e.dataTransfer.files);
                         }
                       }}
-                      className={`group relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                      className={`beam-stagger-card group relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 backdrop-blur-xl ${
                         dragging
-                          ? "border-orange-500 bg-orange-500/10 scale-[1.01]"
+                          ? "border-emerald-400 bg-emerald-500/15 scale-[1.01]"
                           : peer.paired
-                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-white to-white dark:from-emerald-500/[0.08] dark:via-zinc-900/90 dark:to-zinc-950 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
-                            : "border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 hover:border-zinc-300 dark:hover:border-zinc-700 hover:-translate-y-0.5"
+                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-white/85 to-white/75 dark:from-emerald-500/[0.08] dark:via-zinc-900/80 dark:to-zinc-950/85 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
+                            : "border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 hover:border-zinc-300 dark:hover:border-white/25 hover:-translate-y-0.5"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -762,7 +781,7 @@ export default function App() {
                 })}
               </div>
             )}
-          </>
+          </div>
         )}
 
         {tab === "transfers" && (
