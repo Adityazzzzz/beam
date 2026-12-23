@@ -66,17 +66,50 @@ function getBeamDownloadsDir(): string {
   return dir;
 }
 
-function getLocalLanIp(): string {
+const VIRTUAL_ADAPTER_RE = /(wsl|hyper-v|vethernet|vmware|virtualbox|vbox|tailscale|zerotier|loopback|tap|tun)/i;
+
+function computeBroadcastIp(ip: string, netmask: string): string | null {
+  const ipParts = ip.split(".").map(Number);
+  const maskParts = netmask.split(".").map(Number);
+  if (ipParts.length !== 4 || maskParts.length !== 4) return null;
+  const out = ipParts.map((oct, i) => (oct | (~maskParts[i] & 255)) & 255);
+  return out.join(".");
+}
+
+function getRealLanEntries(): { name: string; address: string; netmask: string }[] {
   const ifaces = os.networkInterfaces();
-  for (const list of Object.values(ifaces)) {
+  const preferred: { name: string; address: string; netmask: string }[] = [];
+  const fallback: { name: string; address: string; netmask: string }[] = [];
+
+  for (const [ifName, list] of Object.entries(ifaces)) {
     if (!list) continue;
+    const isVirtual = VIRTUAL_ADAPTER_RE.test(ifName);
     for (const addr of list) {
-      if (addr.family === "IPv4" && !addr.internal && !addr.address.startsWith("169.254.")) {
-        return addr.address;
+      if (addr.family !== "IPv4" || addr.internal || addr.address.startsWith("169.254.")) continue;
+      const entry = { name: ifName, address: addr.address, netmask: addr.netmask };
+      if (!isVirtual) {
+        if (/wi-?fi|wlan|hotspot/i.test(ifName)) preferred.unshift(entry);
+        else preferred.push(entry);
+      } else {
+        fallback.push(entry);
       }
     }
   }
-  return "127.0.0.1";
+  return preferred.length > 0 ? preferred : fallback;
+}
+
+function getLocalLanIp(): string {
+  const entries = getRealLanEntries();
+  return entries[0]?.address ?? "127.0.0.1";
+}
+
+function getBroadcastTargets(): string[] {
+  const targets = new Set<string>(["255.255.255.255"]);
+  for (const entry of getRealLanEntries()) {
+    const bcast = computeBroadcastIp(entry.address, entry.netmask);
+    if (bcast) targets.add(bcast);
+  }
+  return Array.from(targets);
 }
 
 function getLanUrl(): string {
@@ -274,6 +307,43 @@ function startLanHttpServer() {
       return;
     }
 
+    if (req.method === "POST" && parsed.pathname === "/beam-hello") {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on("data", (c: Buffer) => {
+        total += c.length;
+        if (total < 16384) chunks.push(c);
+      });
+      req.on("end", () => {
+        try {
+          const data = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            magic?: string;
+            deviceId?: string;
+            name?: string;
+            kind?: "desktop" | "android" | "tablet" | "web";
+            roomCode?: string;
+            lanUrl?: string;
+            lanToken?: string;
+          };
+          if (data.magic === "BEAM_V1" && data.deviceId && data.deviceId !== myIdentity.deviceId) {
+            lanPeers.set(data.deviceId, {
+              deviceId: data.deviceId,
+              name: data.name || "Nearby Device",
+              kind: data.kind || "android",
+              roomCode: data.roomCode || "",
+              lanUrl: data.lanUrl || "",
+              lanToken: data.lanToken || "",
+              lastSeenAt: Date.now(),
+            });
+            mainWindow?.webContents.send("desktop:lan-peers", Array.from(lanPeers.values()));
+          }
+        } catch {}
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+
     if (req.method === "GET" && parsed.pathname === "/") {
       if (parsed.searchParams.get("token") !== lanToken) {
         res.writeHead(403, { "Content-Type": "text/plain" });
@@ -429,6 +499,7 @@ function startUdpDiscovery() {
       };
       if (data.magic !== "BEAM_V1" || !data.deviceId || data.deviceId === myIdentity.deviceId) return;
 
+      const wasNew = !lanPeers.has(data.deviceId);
       lanPeers.set(data.deviceId, {
         deviceId: data.deviceId,
         name: data.name || "Nearby Device",
@@ -439,6 +510,31 @@ function startUdpDiscovery() {
         lastSeenAt: Date.now(),
       });
       mainWindow?.webContents.send("desktop:lan-peers", Array.from(lanPeers.values()));
+
+      if (wasNew && data.lanUrl && myIdentity.deviceId) {
+        try {
+          const target = new URL("/beam-hello", data.lanUrl);
+          const body = JSON.stringify({
+            magic: "BEAM_V1",
+            deviceId: myIdentity.deviceId,
+            name: myIdentity.name,
+            kind: "desktop",
+            roomCode: myIdentity.roomCode,
+            lanUrl: getLanUrl(),
+            lanToken,
+          });
+          const helloReq = http.request({
+            hostname: target.hostname,
+            port: target.port || 80,
+            path: target.pathname,
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+          });
+          helloReq.on("error", () => {});
+          helloReq.write(body);
+          helloReq.end();
+        } catch {}
+      }
     } catch {
       // Ignore invalid UDP packet
     }
@@ -476,9 +572,11 @@ function startUdpDiscovery() {
       }),
       "utf8"
     );
-    try {
-      sock.send(beacon, 0, beacon.length, UDP_DISCOVERY_PORT, "255.255.255.255");
-    } catch {}
+    for (const targetIp of getBroadcastTargets()) {
+      try {
+        sock.send(beacon, 0, beacon.length, UDP_DISCOVERY_PORT, targetIp);
+      } catch {}
+    }
   }, 2500);
 }
 
