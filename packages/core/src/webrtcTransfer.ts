@@ -346,6 +346,39 @@ export class WebRTCTransferManager {
     });
   }
 
+  cancelTransfer(transferId: string): boolean {
+    const sender = this.senders.get(transferId);
+    if (sender) {
+      this.failSender(sender, "Cancelled by user");
+      return true;
+    }
+    const receiver = this.receivers.get(transferId);
+    if (receiver) {
+      try {
+        receiver.pc.close();
+      } catch {}
+      receiver.chunks = [];
+      this.receivers.delete(transferId);
+      this.hooks.onTransferProgress({
+        id: receiver.transferId,
+        fileName: receiver.fileName,
+        fileSize: receiver.fileSize,
+        mimeType: receiver.mimeType,
+        peerId: receiver.peerId,
+        peerName: receiver.peerName,
+        direction: "receive",
+        transport: "webrtc",
+        status: "failed",
+        bytesTransferred: receiver.bytesReceived,
+        speedBps: 0,
+        error: "Cancelled by user",
+        createdAt: receiver.startedAt,
+      });
+      return true;
+    }
+    return false;
+  }
+
   private async streamFileChunks(sender: ActiveSender): Promise<void> {
     const { dc, file, transferId, peerId, peerName } = sender;
     sender.startedAt = Date.now();
@@ -364,7 +397,7 @@ export class WebRTCTransferManager {
       let offset = 0;
       let lastReport = 0;
       while (offset < file.size) {
-        if (dc.readyState !== "open") {
+        if (!this.senders.has(transferId) || dc.readyState !== "open") {
           throw new Error("Transfer channel closed");
         }
         if (dc.bufferedAmount > HIGH_WATER_MARK) {
