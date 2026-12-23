@@ -9,12 +9,14 @@ import {
   mergeTransferUpdate,
   newUuid,
   normalizeRoomCode,
+  purgeExpiredTrash,
   saveDeviceProfile,
   saveTransferHistory,
   type DeviceKind,
   type LocalDeviceProfile,
   type PeerDevice,
   type TransferItem,
+  type TrashPurgeDays,
 } from "@beam/core";
 import {
   Activity,
@@ -45,6 +47,12 @@ const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefin
 const THEME_KEY = "beam_desktop_dark_v1";
 const TRUST_KEY = "beam_desktop_trusted_ids_v1";
 const HISTORY_KEY = "beam_desktop_history_v1";
+const PURGE_KEY = "beam_desktop_purge_days_v1";
+
+function loadPurgeDays(): TrashPurgeDays {
+  const raw = Number(localStorage.getItem(PURGE_KEY) || "0");
+  return raw === 7 || raw === 30 ? raw : 0;
+}
 
 function BeamLogo({ size = 24 }: { size?: number }) {
   return (
@@ -104,7 +112,10 @@ export default function App() {
   } | null>(null);
   const [cloudPeers, setCloudPeers] = useState<PeerDevice[]>([]);
   const [lanPeers, setLanPeers] = useState<LanPeerBeacon[]>([]);
-  const [transfers, setTransfers] = useState<TransferItem[]>(() => loadTransferHistory(HISTORY_KEY));
+  const [purgeDays, setPurgeDays] = useState<TrashPurgeDays>(() => loadPurgeDays());
+  const [transfers, setTransfers] = useState<TransferItem[]>(() =>
+    purgeExpiredTrash(loadTransferHistory(HISTORY_KEY), loadPurgeDays())
+  );
   const [prompts, setPrompts] = useState<DesktopIncomingPrompt[]>([]);
   const [cloudStatus, setCloudStatus] = useState<"offline" | "connecting" | "connected">("offline");
 
@@ -127,6 +138,11 @@ export default function App() {
       localStorage.setItem(TRUST_KEY, JSON.stringify(trustedIds));
     } catch {}
   }, [trustedIds]);
+
+  useEffect(() => {
+    localStorage.setItem(PURGE_KEY, String(purgeDays));
+    setTransfers((prev) => purgeExpiredTrash(prev, purgeDays));
+  }, [purgeDays]);
 
   useEffect(() => {
     saveTransferHistory(HISTORY_KEY, transfers);
@@ -295,8 +311,25 @@ export default function App() {
     setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
   };
 
+  const handleSoftDeleteMany = (ids: string[]) => {
+    const setIds = new Set(ids);
+    const now = Date.now();
+    setTransfers((prev) =>
+      prev.map((t) =>
+        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+      )
+    );
+  };
+
   const handleRestore = (id: string) => {
     setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleRestoreMany = (ids: string[]) => {
+    const setIds = new Set(ids);
+    setTransfers((prev) =>
+      prev.map((t) => (setIds.has(t.id) ? { ...t, deletedAt: undefined } : t))
+    );
   };
 
   const handleHardDelete = async (id: string, deleteDiskFile: boolean) => {
@@ -307,14 +340,20 @@ export default function App() {
     setTransfers((prev) => prev.filter((t) => t.id !== id));
   };
 
-  const handleClearVisible = (ids: string[]) => {
+  const handleHardDeleteMany = async (ids: string[], deleteDiskFiles: boolean) => {
     const setIds = new Set(ids);
-    const now = Date.now();
-    setTransfers((prev) =>
-      prev.map((t) =>
-        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
-      )
-    );
+    if (deleteDiskFiles) {
+      for (const t of transfers) {
+        if (setIds.has(t.id) && t.savedPath && t.direction === "receive" && t.status === "completed") {
+          await window.beamDesktop?.deleteSavedFile(t.savedPath);
+        }
+      }
+    }
+    setTransfers((prev) => prev.filter((t) => !setIds.has(t.id)));
+  };
+
+  const handleClearVisible = (ids: string[]) => {
+    handleSoftDeleteMany(ids);
   };
 
   const handleRestoreAllTrash = () => {
@@ -330,6 +369,17 @@ export default function App() {
       }
     }
     setTransfers((prev) => prev.filter((t) => !t.deletedAt));
+  };
+
+  const handleCancelTransfer = (id: string) => {
+    void window.beamDesktop?.cancelTransfer(id);
+  };
+
+  const handleRetryTransfer = (item: TransferItem) => {
+    if (!item.sourcePath) return;
+    const peer = mergedPeers.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    if (!peer) return;
+    void sendPathsToPeer(peer, [item.sourcePath]);
   };
 
   const activeTransfers = transfers.filter((t) => !t.deletedAt && t.status === "transferring");
@@ -558,11 +608,20 @@ export default function App() {
                       key={t.id}
                       className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-1.5"
                     >
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold truncate">{t.fileName}</span>
-                        <span className="text-emerald-500 font-semibold">
-                          {pct}% &bull; {formatSpeed(t.speedBps)}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-emerald-500 font-semibold">
+                            {pct}% &bull; {formatSpeed(t.speedBps)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCancelTransfer(t.id)}
+                            className="px-2 py-0.5 rounded-lg bg-red-500/15 text-red-500 text-[10px] font-semibold"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
                       <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
                         <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
@@ -578,14 +637,24 @@ export default function App() {
         {tab === "transfers" && (
           <TransferHistoryPanel
             transfers={transfers}
+            purgeDays={purgeDays}
+            onChangePurgeDays={setPurgeDays}
             onSoftDelete={handleSoftDelete}
+            onSoftDeleteMany={handleSoftDeleteMany}
             onRestore={handleRestore}
+            onRestoreMany={handleRestoreMany}
             onHardDelete={handleHardDelete}
+            onHardDeleteMany={handleHardDeleteMany}
             onClearVisible={handleClearVisible}
             onRestoreAllTrash={handleRestoreAllTrash}
             onEmptyTrash={handleEmptyTrash}
             onOpenFile={(savedPath) => void window.beamDesktop?.openSavedFile(savedPath)}
             onShowInFolder={(savedPath) => window.beamDesktop?.showInFolder(savedPath)}
+            onCancelTransfer={handleCancelTransfer}
+            onRetryTransfer={handleRetryTransfer}
+            loadThumbnail={(filePath) =>
+              window.beamDesktop?.getThumbnail(filePath) ?? Promise.resolve(null)
+            }
           />
         )}
       </main>
