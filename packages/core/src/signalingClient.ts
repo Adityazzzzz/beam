@@ -1,6 +1,6 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from "@supabase/supabase-js";
-import { classifyClipboard, newUuid, normalizeRoomCode, sha256Hex } from "./roomIdentity";
-import type { ClipboardEntry, LocalDeviceProfile, PeerDevice, SignalPayload } from "./types";
+import { normalizeRoomCode, sha256Hex } from "./roomIdentity";
+import type { LocalDeviceProfile, PeerDevice, SignalPayload } from "./types";
 
 interface PresencePayload {
   deviceId: string;
@@ -13,8 +13,6 @@ interface PresencePayload {
 
 export interface SignalingCallbacks {
   onPeersChange: (peers: PeerDevice[]) => void;
-  onClipboardItem: (entry: ClipboardEntry) => void;
-  onClipboardHistory: (entries: ClipboardEntry[]) => void;
   onSignal: (signal: SignalPayload) => void;
   onStatusChange: (status: "offline" | "connecting" | "connected") => void;
 }
@@ -104,12 +102,6 @@ export class BeamSignalingClient {
       this.callbacks.onPeersChange(peers);
     });
 
-    ch.on("broadcast", { event: "clipboard" }, ({ payload }) => {
-      const entry = payload as ClipboardEntry | undefined;
-      if (!entry || entry.senderDeviceId === this.profile.deviceId) return;
-      this.callbacks.onClipboardItem(entry);
-    });
-
     ch.on("broadcast", { event: "signal" }, ({ payload }) => {
       const signal = payload as SignalPayload | undefined;
       if (!signal || signal.toDeviceId !== this.profile.deviceId) return;
@@ -120,7 +112,6 @@ export class BeamSignalingClient {
       if (status === "SUBSCRIBED") {
         this.callbacks.onStatusChange("connected");
         await this.trackPresence();
-        await this.fetchRecentClipboard();
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         this.callbacks.onStatusChange("offline");
       }
@@ -160,76 +151,6 @@ export class BeamSignalingClient {
     } catch {
       // Ignore transient presence tracking error
     }
-  }
-
-  private async fetchRecentClipboard(): Promise<void> {
-    if (!this.client || !this.roomHash) return;
-    try {
-      const { data, error } = await this.client
-        .from("beam_clipboard")
-        .select("*")
-        .eq("room_hash", this.roomHash)
-        .gt("expires_at", new Date().toISOString())
-        .order("created_at", { ascending: false })
-        .limit(20);
-
-      if (error || !Array.isArray(data)) return;
-      const entries: ClipboardEntry[] = data.map((r) => ({
-        id: String(r.id),
-        senderDeviceId: String(r.sender_device_id),
-        senderName: String(r.sender_name),
-        senderKind: r.sender_kind as LocalDeviceProfile["kind"],
-        kind: r.kind as ClipboardEntry["kind"],
-        content: String(r.content),
-        createdAt: String(r.created_at),
-        expiresAt: String(r.expires_at),
-      }));
-      this.callbacks.onClipboardHistory(entries);
-    } catch {
-      // Table may not be created yet if user relies strictly on ephemeral broadcast/LAN
-    }
-  }
-
-  async sendClipboard(content: string): Promise<ClipboardEntry> {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
-    const entry: ClipboardEntry = {
-      id: newUuid(),
-      senderDeviceId: this.profile.deviceId,
-      senderName: this.profile.name,
-      senderKind: this.profile.kind,
-      kind: classifyClipboard(content),
-      content: content.slice(0, 50000),
-      createdAt: now.toISOString(),
-      expiresAt,
-    };
-
-    if (this.channel) {
-      await this.channel.send({
-        type: "broadcast",
-        event: "clipboard",
-        payload: entry,
-      });
-    }
-
-    if (this.client && this.roomHash) {
-      try {
-        await this.client.from("beam_clipboard").insert({
-          id: entry.id,
-          room_hash: this.roomHash,
-          sender_device_id: entry.senderDeviceId,
-          sender_name: entry.senderName,
-          sender_kind: entry.senderKind,
-          kind: entry.kind,
-          content: entry.content,
-          expires_at: entry.expiresAt,
-        });
-      } catch {
-        // Optional cloud history persistence
-      }
-    }
-
-    return entry;
   }
 
   async sendSignal(signal: SignalPayload): Promise<void> {
