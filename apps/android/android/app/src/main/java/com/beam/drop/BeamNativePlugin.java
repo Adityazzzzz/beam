@@ -587,20 +587,20 @@ public class BeamNativePlugin extends Plugin {
                 Bitmap bmp = null;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
-                        bmp = cr.loadThumbnail(uri, new Size(96, 96), null);
+                        bmp = cr.loadThumbnail(uri, new Size(512, 512), null);
                     } catch (Exception ignored) {
                     }
                 }
                 if (bmp == null) {
                     BitmapFactory.Options opts = new BitmapFactory.Options();
-                    opts.inSampleSize = 8;
+                    opts.inSampleSize = 2;
                     try (InputStream is = cr.openInputStream(uri)) {
                         if (is != null) bmp = BitmapFactory.decodeStream(is, null, opts);
                     }
                 }
                 if (bmp != null) {
                     ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 70, baos);
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, baos);
                     dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
                     bmp.recycle();
                 }
