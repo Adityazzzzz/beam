@@ -307,7 +307,7 @@ export default function App() {
     }
     for (const file of files) {
       const tid = newUuid();
-      await streamUriToLan({
+      const res = await streamUriToLan({
         transferId: tid,
         uri: file.uri,
         fileName: file.name,
@@ -318,6 +318,9 @@ export default function App() {
         peerId: peer.deviceId,
         peerName: peer.name,
       });
+      if (res && !res.ok && res.error) {
+        flashToast(res.error);
+      }
     }
   };
 
@@ -368,7 +371,9 @@ export default function App() {
     flashToast("Device settings updated");
   };
 
-  const activeTransfers = transfers.filter((t) => t.status === "transferring");
+  const activeTransfers = transfers.filter(
+    (t) => t.status === "transferring" || t.status === "pending-accept"
+  );
 
   const navItems: { id: TabId; label: string; badge?: number; Icon: typeof Radio }[] = [
     { id: "drop", label: "Drop", badge: mergedPeers.length || undefined, Icon: Radio },
@@ -632,12 +637,17 @@ export default function App() {
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold truncate">{t.fileName}</span>
-                          <span className="text-emerald-500 font-semibold shrink-0">
-                            {pct}% &bull; {formatSpeed(t.speedBps)}
+                          <span className={`font-semibold shrink-0 ${t.status === "pending-accept" ? "text-amber-500" : "text-emerald-500"}`}>
+                            {t.status === "pending-accept"
+                              ? "Waiting for PC..."
+                              : `${pct}% • ${formatSpeed(t.speedBps)}`}
                           </span>
                         </div>
                         <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                          <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
+                          <div
+                            className={`h-full ${t.status === "pending-accept" ? "bg-amber-500 animate-pulse" : "bg-emerald-500"}`}
+                            style={{ width: `${t.status === "pending-accept" ? 35 : pct}%` }}
+                          />
                         </div>
                       </div>
                     );
@@ -805,17 +815,34 @@ export default function App() {
                               ? `${pct}% (${formatSpeed(t.speedBps)})`
                               : t.status === "completed"
                                 ? "Saved"
-                                : t.status}
+                                : t.status === "pending-accept"
+                                  ? "Waiting for PC"
+                                  : "Failed"}
                           </span>
                         </div>
                         <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
                           <div
                             className={`h-full ${
-                              t.status === "completed" ? "bg-emerald-500" : "bg-zinc-900 dark:bg-white"
+                              t.status === "completed"
+                                ? "bg-emerald-500"
+                                : t.status === "failed"
+                                  ? "bg-red-500"
+                                  : t.status === "pending-accept"
+                                    ? "bg-amber-500"
+                                    : "bg-zinc-900 dark:bg-white"
                             }`}
-                            style={{ width: `${t.status === "completed" ? 100 : pct}%` }}
+                            style={{ width: `${t.status === "completed" || t.status === "failed" ? 100 : pct}%` }}
                           />
                         </div>
+                        {t.error && (
+                          <div
+                            className={`text-[11px] break-words ${
+                              t.status === "failed" ? "text-red-500 dark:text-red-400" : "text-amber-500"
+                            }`}
+                          >
+                            {t.error}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
