@@ -21,6 +21,7 @@ export interface DesktopTransferEvent {
   bytesTransferred: number;
   speedBps: number;
   savedPath?: string;
+  sourcePath?: string;
   error?: string;
   createdAt: number;
 }
@@ -45,6 +46,8 @@ export interface BeamDesktopAPI {
   openSavedFile: (filePath: string) => Promise<boolean>;
   showInFolder: (filePath: string) => void;
   deleteSavedFile: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  cancelTransfer: (transferId: string) => Promise<boolean>;
+  getThumbnail: (filePath: string) => Promise<string | null>;
   pickFiles: () => Promise<string[]>;
   getPathForFile: (file: File) => string;
   sendFileToLanUrl: (payload: {
