@@ -3,6 +3,7 @@ import { App as CapApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import QRCode from "qrcode";
+import gsap from "gsap";
 import {
   Activity,
   ArrowUpRight,
@@ -14,7 +15,7 @@ import {
   Moon,
   QrCode,
   Radio,
-  Settings2,
+  Settings,
   Share2,
   Shield,
   ShieldCheck,
@@ -25,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { BeamLogo } from "./components/BeamLogo";
+import { BeamScene3D } from "./components/BeamScene3D";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import {
   AndroidSignalingClient,
@@ -517,6 +519,21 @@ export default function App() {
   const activeTransfers = transfers.filter(
     (t) => !t.deletedAt && (t.status === "transferring" || t.status === "pending-accept")
   );
+  const dropStageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (tab !== "drop" || !dropStageRef.current) return;
+    const cards = dropStageRef.current.querySelectorAll(".beam-stagger-card");
+    if (cards.length === 0) return;
+    const anim = gsap.fromTo(
+      cards,
+      { y: 16, opacity: 0, scale: 0.97 },
+      { y: 0, opacity: 1, scale: 1, duration: 0.45, stagger: 0.06, ease: "power3.out", clearProps: "transform" }
+    );
+    return () => {
+      anim.kill();
+    };
+  }, [tab, mergedPeers.length]);
 
   const navItems: { id: TabId; label: string; badge?: number; Icon: typeof Radio }[] = [
     { id: "drop", label: "Drop", badge: mergedPeers.length || undefined, Icon: Radio },
@@ -524,9 +541,11 @@ export default function App() {
   ];
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-100 select-none overflow-hidden">
-      {/* Clean Stash-Style Header */}
-      <header className="safe-top shrink-0 flex items-center justify-between px-4 pb-3 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur">
+    <div className="relative h-[100dvh] w-full flex flex-col bg-zinc-50 dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 select-none overflow-hidden">
+      <BeamScene3D dark={dark} activeStreams={activeTransfers.length} peerCount={mergedPeers.length} />
+
+      {/* Clean Header */}
+      <header className="relative z-10 safe-top shrink-0 flex items-center justify-between px-4 pb-3 border-b border-zinc-200/80 dark:border-zinc-800/70 bg-white/85 dark:bg-[#09090b]/80 backdrop-blur-xl">
         <div className="flex items-center gap-2.5 min-w-0">
           <BeamLogo size={26} />
           <div className="min-w-0">
@@ -573,16 +592,16 @@ export default function App() {
               setRoomDraft(profile.roomCode);
               setShowSettingsSheet(true);
             }}
-            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+            className="hidden md:inline-flex p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
             aria-label="Device settings"
           >
-            <Settings2 className="w-4 h-4" />
+            <Settings className="w-4 h-4" />
           </button>
         </div>
       </header>
 
       {/* Responsive Tablet Left Rail + Main Body */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="relative z-10 flex-1 flex min-h-0 overflow-hidden">
         <aside className="hidden md:flex w-52 shrink-0 flex-col justify-between border-r border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-950/60 p-3">
           <div className="space-y-1">
             {navItems.map(({ id, label, badge, Icon }) => {
@@ -626,7 +645,7 @@ export default function App() {
           )}
 
           {tab === "drop" && (
-            <>
+            <div ref={dropStageRef} className="space-y-4">
               {queuedSharedFiles.length > 0 && (
                 <div className="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -672,7 +691,7 @@ export default function App() {
                   <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
                     <span className="absolute inset-0 rounded-full border border-emerald-500/35 beam-radar-ring" />
                     <span className="absolute inset-2 rounded-full border border-zinc-400/35 dark:border-zinc-600/50 beam-radar-ring" style={{ animationDelay: "0.7s" }} />
-                    <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg">
+                    <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg beam-float">
                       <Radio className="w-5 h-5" />
                     </div>
                   </div>
@@ -711,10 +730,10 @@ export default function App() {
                     {mergedPeers.map((peer) => (
                       <div
                         key={peer.deviceId}
-                        className={`relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                        className={`beam-stagger-card relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 backdrop-blur-xl ${
                           peer.paired
-                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-white to-white dark:from-emerald-500/[0.08] dark:via-zinc-900/90 dark:to-zinc-950 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
-                            : "border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 shadow-sm"
+                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.1] via-white/85 to-white/75 dark:from-emerald-500/[0.1] dark:via-zinc-900/80 dark:to-zinc-950/85 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
+                            : "border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 shadow-sm"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -818,7 +837,7 @@ export default function App() {
                   })}
                 </div>
               )}
-            </>
+            </div>
           )}
 
           {tab === "activity" && (
@@ -845,10 +864,10 @@ export default function App() {
         </main>
       </div>
 
-      {/* Smooth Floating Pill Dock (Bottom Nav) */}
+      {/* Theme-Matched Floating Pill Dock (Bottom Nav) */}
       <nav
         aria-label="Primary navigation"
-        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-[#16161a]/95 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all duration-300"
+        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-[#141418]/92 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all duration-300"
       >
         {navItems.map(({ id, label, badge, Icon }) => {
           const active = tab === id;
@@ -860,7 +879,7 @@ export default function App() {
               aria-label={label}
               className={`relative w-12 h-11 rounded-full flex items-center justify-center transition-all duration-300 ease-out active:scale-90 ${
                 active
-                  ? "bg-orange-600 text-white shadow-[0_6px_20px_-4px_rgba(234,88,12,0.75)] scale-105"
+                  ? "bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 ring-2 ring-emerald-500/45 shadow-[0_6px_22px_-4px_rgba(16,185,129,0.5)] scale-105"
                   : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5"
               }`}
             >
@@ -868,7 +887,7 @@ export default function App() {
               {badge !== undefined && badge > 0 && (
                 <span
                   className={`absolute top-1.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center transition ${
-                    active ? "bg-white text-orange-600" : "bg-orange-500 text-white"
+                    active ? "bg-emerald-500 text-zinc-950" : "bg-emerald-500/90 text-zinc-950"
                   }`}
                 >
                   {badge}
@@ -897,7 +916,7 @@ export default function App() {
           aria-label="Settings"
           className="relative w-12 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
         >
-          <Settings2 className="w-5 h-5" />
+          <Settings className="w-5 h-5" />
         </button>
       </nav>
 
