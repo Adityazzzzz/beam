@@ -9,6 +9,7 @@ import {
   mergeTransferUpdate,
   newUuid,
   normalizeRoomCode,
+  purgeExpiredTrash,
   saveDeviceProfile,
   saveTransferHistory,
   type DeviceKind,
@@ -16,6 +17,7 @@ import {
   type PeerDevice,
   type PendingIncomingOffer,
   type TransferItem,
+  type TrashPurgeDays,
 } from "@beam/core";
 import {
   Activity,
@@ -42,6 +44,48 @@ const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) |
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
 const THEME_KEY = "beam_web_dark_v1";
 const HISTORY_KEY = "beam_web_history_v1";
+const PURGE_KEY = "beam_web_purge_days_v1";
+
+function loadPurgeDays(): TrashPurgeDays {
+  const raw = Number(localStorage.getItem(PURGE_KEY) || "0");
+  return raw === 7 || raw === 30 ? raw : 0;
+}
+
+async function createImageThumbnail(blob: Blob, fileName: string): Promise<string | undefined> {
+  const isImg = /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(fileName) || blob.type.startsWith("image/");
+  if (!isImg) return undefined;
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 96;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const scale = Math.max(size / img.width, size / img.height);
+          const w = img.width * scale;
+          const h = img.height * scale;
+          ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.72));
+        } else {
+          resolve(undefined);
+        }
+      } catch {
+        resolve(undefined);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(undefined);
+    };
+    img.src = url;
+  });
+}
 
 function DeviceIcon({ kind, className = "w-5 h-5" }: { kind: DeviceKind; className?: string }) {
   switch (kind) {
@@ -86,7 +130,10 @@ export default function App() {
   const [peers, setPeers] = useState<PeerDevice[]>([]);
   const peersRef = useRef<PeerDevice[]>([]);
   peersRef.current = peers;
-  const [transfers, setTransfers] = useState<TransferItem[]>(() => loadTransferHistory(HISTORY_KEY));
+  const [purgeDays, setPurgeDays] = useState<TrashPurgeDays>(() => loadPurgeDays());
+  const [transfers, setTransfers] = useState<TransferItem[]>(() =>
+    purgeExpiredTrash(loadTransferHistory(HISTORY_KEY), loadPurgeDays())
+  );
   const [incomingOffers, setIncomingOffers] = useState<PendingIncomingOffer[]>([]);
   const [status, setStatus] = useState<"offline" | "connecting" | "connected">("offline");
   const [showQr, setShowQr] = useState(false);
@@ -99,11 +146,19 @@ export default function App() {
   const targetPeerRef = useRef<PeerDevice | null>(null);
   const signalingRef = useRef<BeamSignalingClient | null>(null);
   const rtcRef = useRef<WebRTCTransferManager | null>(null);
+  const activeXhrRef = useRef<Map<string, XMLHttpRequest>>(new Map());
+  const cancelledIdsRef = useRef<Set<string>>(new Set());
+  const sentFilesRef = useRef<Map<string, File>>(new Map());
 
   useEffect(() => {
     localStorage.setItem(THEME_KEY, dark ? "1" : "0");
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+
+  useEffect(() => {
+    localStorage.setItem(PURGE_KEY, String(purgeDays));
+    setTransfers((prev) => purgeExpiredTrash(prev, purgeDays));
+  }, [purgeDays]);
 
   useEffect(() => {
     saveTransferHistory(HISTORY_KEY, transfers);
@@ -141,6 +196,13 @@ export default function App() {
               : t
           )
         );
+        void createImageThumbnail(blob, fileName).then((thumbDataUrl) => {
+          if (thumbDataUrl) {
+            setTransfers((prev) =>
+              prev.map((t) => (t.id === transferId ? { ...t, thumbDataUrl } : t))
+            );
+          }
+        });
         const a = document.createElement("a");
         a.href = downloadUrl;
         a.download = fileName;
@@ -164,14 +226,14 @@ export default function App() {
     rtcRef.current?.updateIdentity(profile.deviceId, profile.name, profile.kind);
   }, [profile]);
 
-  const sendViaLanHttp = (peer: PeerDevice, file: File): Promise<boolean> => {
+  const sendViaLanHttp = (peer: PeerDevice, file: File, transferId: string, thumbDataUrl?: string): Promise<boolean> => {
     const lanBase = peer.lanUrl;
     if (!lanBase) return Promise.resolve(false);
-    const transferId = newUuid();
     const startedAt = Date.now();
 
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
+      activeXhrRef.current.set(transferId, xhr);
       const target = `${lanBase.replace(/\/$/, "")}/beam-upload`;
       xhr.open("POST", target, true);
       if (peer.lanToken) xhr.setRequestHeader("X-Beam-Token", peer.lanToken);
@@ -189,11 +251,13 @@ export default function App() {
         mimeType: file.type || "application/octet-stream",
         peerId: peer.deviceId,
         peerName: peer.name,
+        peerKind: peer.kind,
         direction: "send",
         transport: "lan-http",
         status: "transferring",
         bytesTransferred: 0,
         speedBps: 0,
+        thumbDataUrl,
         createdAt: startedAt,
       });
 
@@ -207,16 +271,19 @@ export default function App() {
           mimeType: file.type || "application/octet-stream",
           peerId: peer.deviceId,
           peerName: peer.name,
+          peerKind: peer.kind,
           direction: "send",
           transport: "lan-http",
           status: "transferring",
           bytesTransferred: e.loaded,
           speedBps: e.loaded / elapsed,
+          thumbDataUrl,
           createdAt: startedAt,
         });
       };
 
       xhr.onload = () => {
+        activeXhrRef.current.delete(transferId);
         if (xhr.status >= 200 && xhr.status < 300) {
           upsertTransfer({
             id: transferId,
@@ -225,11 +292,13 @@ export default function App() {
             mimeType: file.type || "application/octet-stream",
             peerId: peer.deviceId,
             peerName: peer.name,
+            peerKind: peer.kind,
             direction: "send",
             transport: "lan-http",
             status: "completed",
             bytesTransferred: file.size,
             speedBps: 0,
+            thumbDataUrl,
             createdAt: startedAt,
           });
           resolve(true);
@@ -238,7 +307,32 @@ export default function App() {
         }
       };
 
-      xhr.onerror = () => resolve(false);
+      xhr.onabort = () => {
+        activeXhrRef.current.delete(transferId);
+        upsertTransfer({
+          id: transferId,
+          fileName: file.name,
+          fileSize: file.size,
+          mimeType: file.type || "application/octet-stream",
+          peerId: peer.deviceId,
+          peerName: peer.name,
+          peerKind: peer.kind,
+          direction: "send",
+          transport: "lan-http",
+          status: "failed",
+          bytesTransferred: 0,
+          speedBps: 0,
+          thumbDataUrl,
+          error: "Cancelled by user",
+          createdAt: startedAt,
+        });
+        resolve(false);
+      };
+
+      xhr.onerror = () => {
+        activeXhrRef.current.delete(transferId);
+        resolve(false);
+      };
       xhr.send(file);
     });
   };
@@ -246,12 +340,34 @@ export default function App() {
   const sendFilesToPeer = async (peer: PeerDevice, fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     for (const file of files) {
+      const tid = newUuid();
+      sentFilesRef.current.set(tid, file);
+      const thumbDataUrl = await createImageThumbnail(file, file.name);
+      if (thumbDataUrl) {
+        upsertTransfer({
+          id: tid,
+          fileName: file.name,
+          fileSize: file.size,
+          mimeType: file.type || "application/octet-stream",
+          peerId: peer.deviceId,
+          peerName: peer.name,
+          peerKind: peer.kind,
+          direction: "send",
+          transport: peer.lanUrl && window.location.protocol === "http:" ? "lan-http" : "webrtc",
+          status: "pending-accept",
+          bytesTransferred: 0,
+          speedBps: 0,
+          thumbDataUrl,
+          createdAt: Date.now(),
+        });
+      }
+
       let sentViaLan = false;
       if (peer.lanUrl && window.location.protocol === "http:") {
-        sentViaLan = await sendViaLanHttp(peer, file);
+        sentViaLan = await sendViaLanHttp(peer, file, tid, thumbDataUrl);
       }
-      if (!sentViaLan && rtcRef.current) {
-        await rtcRef.current.sendFile(newUuid(), peer.deviceId, peer.name, file, !guestMode);
+      if (!sentViaLan && !cancelledIdsRef.current.has(tid) && rtcRef.current) {
+        await rtcRef.current.sendFile(tid, peer.deviceId, peer.name, file, !guestMode);
       }
     }
   };
@@ -270,8 +386,25 @@ export default function App() {
     setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
   };
 
+  const handleSoftDeleteMany = (ids: string[]) => {
+    const setIds = new Set(ids);
+    const now = Date.now();
+    setTransfers((prev) =>
+      prev.map((t) =>
+        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+      )
+    );
+  };
+
   const handleRestore = (id: string) => {
     setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleRestoreMany = (ids: string[]) => {
+    const setIds = new Set(ids);
+    setTransfers((prev) =>
+      prev.map((t) => (setIds.has(t.id) ? { ...t, deletedAt: undefined } : t))
+    );
   };
 
   const handleHardDelete = (id: string) => {
@@ -282,14 +415,18 @@ export default function App() {
     });
   };
 
-  const handleClearVisible = (ids: string[]) => {
+  const handleHardDeleteMany = (ids: string[]) => {
     const setIds = new Set(ids);
-    const now = Date.now();
-    setTransfers((prev) =>
-      prev.map((t) =>
-        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
-      )
-    );
+    setTransfers((prev) => {
+      for (const t of prev) {
+        if (setIds.has(t.id) && t.downloadUrl) URL.revokeObjectURL(t.downloadUrl);
+      }
+      return prev.filter((t) => !setIds.has(t.id));
+    });
+  };
+
+  const handleClearVisible = (ids: string[]) => {
+    handleSoftDeleteMany(ids);
   };
 
   const handleRestoreAllTrash = () => {
@@ -304,6 +441,27 @@ export default function App() {
       return prev.filter((t) => !t.deletedAt);
     });
   };
+
+  const handleCancelTransfer = (id: string) => {
+    cancelledIdsRef.current.add(id);
+    const xhr = activeXhrRef.current.get(id);
+    if (xhr) {
+      xhr.abort();
+      return;
+    }
+    rtcRef.current?.cancelTransfer(id);
+  };
+
+  const handleRetryTransfer = (item: TransferItem) => {
+    const peer = peersRef.current.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    const cachedFile = sentFilesRef.current.get(item.id);
+    if (!peer || !cachedFile) return;
+    void sendFilesToPeer(peer, [cachedFile]);
+  };
+
+  const canRetryTransfer = (item: TransferItem) =>
+    sentFilesRef.current.has(item.id) &&
+    peers.some((p) => p.deviceId === item.peerId || p.name === item.peerName);
 
   const activeTransfers = transfers.filter((t) => !t.deletedAt && t.status === "transferring");
 
@@ -518,11 +676,20 @@ export default function App() {
                       key={t.id}
                       className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5 space-y-1.5"
                     >
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold truncate">{t.fileName}</span>
-                        <span className="text-emerald-500 font-semibold">
-                          {pct}% &bull; {formatSpeed(t.speedBps)}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-emerald-500 font-semibold">
+                            {pct}% &bull; {formatSpeed(t.speedBps)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCancelTransfer(t.id)}
+                            className="px-2 py-0.5 rounded-lg bg-red-500/15 text-red-500 text-[10px] font-semibold"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
                       <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
                         <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
@@ -538,12 +705,20 @@ export default function App() {
         {tab === "transfers" && (
           <TransferHistoryPanel
             transfers={transfers}
+            purgeDays={purgeDays}
+            onChangePurgeDays={setPurgeDays}
             onSoftDelete={handleSoftDelete}
+            onSoftDeleteMany={handleSoftDeleteMany}
             onRestore={handleRestore}
+            onRestoreMany={handleRestoreMany}
             onHardDelete={handleHardDelete}
+            onHardDeleteMany={handleHardDeleteMany}
             onClearVisible={handleClearVisible}
             onRestoreAllTrash={handleRestoreAllTrash}
             onEmptyTrash={handleEmptyTrash}
+            onCancelTransfer={handleCancelTransfer}
+            onRetryTransfer={handleRetryTransfer}
+            canRetryTransfer={canRetryTransfer}
           />
         )}
       </main>
