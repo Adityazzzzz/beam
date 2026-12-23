@@ -1101,7 +1101,7 @@ app.whenReady().then(() => {
     }
     const resolved = path.resolve(filePath);
     try {
-      const thumb = await nativeImage.createThumbnailFromPath(resolved, { width: 96, height: 96 });
+      const thumb = await nativeImage.createThumbnailFromPath(resolved, { width: 512, height: 512 });
       if (!thumb.isEmpty()) {
         return thumb.toDataURL();
       }
@@ -1110,7 +1110,7 @@ app.whenReady().then(() => {
       if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(resolved)) {
         const img = nativeImage.createFromPath(resolved);
         if (!img.isEmpty()) {
-          return img.resize({ width: 96 }).toDataURL();
+          return img.resize({ width: 512 }).toDataURL();
         }
       }
     } catch {}
