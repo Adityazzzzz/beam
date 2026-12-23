@@ -5,10 +5,12 @@ import {
   formatBytes,
   formatSpeed,
   loadOrCreateDeviceProfile,
+  loadTransferHistory,
+  mergeTransferUpdate,
   newUuid,
   normalizeRoomCode,
   saveDeviceProfile,
-  type ClipboardEntry,
+  saveTransferHistory,
   type DeviceKind,
   type LocalDeviceProfile,
   type PeerDevice,
@@ -17,20 +19,13 @@ import {
 import {
   Activity,
   ArrowUpRight,
-  Check,
-  Clipboard,
-  Copy,
-  FileText,
-  Film,
   FolderOpen,
   Globe,
-  Image as ImageIcon,
   Laptop,
   Minus,
   Moon,
   QrCode,
   Radio,
-  Send,
   Settings2,
   Shield,
   ShieldCheck,
@@ -40,14 +35,16 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import type { DesktopIncomingPrompt, LanPeerBeacon } from "./types";
 
-type HubTab = "drop" | "clipboard" | "transfers";
+type HubTab = "drop" | "transfers";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
 const THEME_KEY = "beam_desktop_dark_v1";
 const TRUST_KEY = "beam_desktop_trusted_ids_v1";
+const HISTORY_KEY = "beam_desktop_history_v1";
 
 function BeamLogo({ size = 24 }: { size?: number }) {
   return (
@@ -80,13 +77,6 @@ function DeviceIcon({ kind, className = "w-5 h-5" }: { kind: DeviceKind; classNa
   }
 }
 
-function FileTypeIcon({ name }: { name: string }) {
-  const lower = name.toLowerCase();
-  if (/\.(mp4|mkv|mov|avi|webm)$/.test(lower)) return <Film className="w-4 h-4 text-amber-500" />;
-  if (/\.(jpg|jpeg|png|webp|gif|heic)$/.test(lower)) return <ImageIcon className="w-4 h-4 text-sky-500" />;
-  return <FileText className="w-4 h-4 text-zinc-400" />;
-}
-
 export default function App() {
   const [tab, setTab] = useState<HubTab>("drop");
   const [dark, setDark] = useState<boolean>(() => {
@@ -106,9 +96,6 @@ export default function App() {
     }
   });
   const [autoAcceptPaired, setAutoAcceptPaired] = useState(true);
-  const [liveClipSync, setLiveClipSync] = useState(true);
-  const liveClipRef = useRef(true);
-  liveClipRef.current = liveClipSync;
 
   const [lanInfo, setLanInfo] = useState<{
     lanUrl: string;
@@ -117,9 +104,7 @@ export default function App() {
   } | null>(null);
   const [cloudPeers, setCloudPeers] = useState<PeerDevice[]>([]);
   const [lanPeers, setLanPeers] = useState<LanPeerBeacon[]>([]);
-  const [clipboardItems, setClipboardItems] = useState<ClipboardEntry[]>([]);
-  const [clipInput, setClipInput] = useState("");
-  const [transfers, setTransfers] = useState<TransferItem[]>([]);
+  const [transfers, setTransfers] = useState<TransferItem[]>(() => loadTransferHistory(HISTORY_KEY));
   const [prompts, setPrompts] = useState<DesktopIncomingPrompt[]>([]);
   const [cloudStatus, setCloudStatus] = useState<"offline" | "connecting" | "connected">("offline");
 
@@ -128,7 +113,6 @@ export default function App() {
   const [qrDataUrl, setQrDataUrl] = useState("");
   const [roomDraft, setRoomDraft] = useState(profile.roomCode);
   const [nameDraft, setNameDraft] = useState(profile.name);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [dragPeerId, setDragPeerId] = useState<string | null>(null);
 
   const signalingRef = useRef<BeamSignalingClient | null>(null);
@@ -144,12 +128,20 @@ export default function App() {
     } catch {}
   }, [trustedIds]);
 
+  useEffect(() => {
+    saveTransferHistory(HISTORY_KEY, transfers);
+  }, [transfers]);
+
+  const lanPeersRef = useRef<LanPeerBeacon[]>([]);
+  lanPeersRef.current = lanPeers;
+  const cloudPeersRef = useRef<PeerDevice[]>([]);
+  cloudPeersRef.current = cloudPeers;
+
   const upsertTransfer = useCallback((item: TransferItem) => {
-    setTransfers((prev) => {
-      const idx = prev.findIndex((t) => t.id === item.id);
-      if (idx >= 0) return prev.map((t) => (t.id === item.id ? { ...t, ...item } : t));
-      return [item, ...prev].slice(0, 35);
-    });
+    const matchedLan = lanPeersRef.current.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    const matchedCloud = cloudPeersRef.current.find((p) => p.deviceId === item.peerId || p.name === item.peerName);
+    const peerKind = item.peerKind || matchedLan?.kind || matchedCloud?.kind;
+    setTransfers((prev) => mergeTransferUpdate(prev, peerKind ? { ...item, peerKind } : item));
   }, []);
 
   useEffect(() => {
@@ -172,28 +164,12 @@ export default function App() {
   useEffect(() => {
     const sig = new BeamSignalingClient(SUPABASE_URL, SUPABASE_KEY, profile, {
       onPeersChange: setCloudPeers,
-      onClipboardItem: (entry) => {
-        setClipboardItems((prev) =>
-          prev.some((x) => x.id === entry.id) ? prev : [entry, ...prev].slice(0, 30)
-        );
-        if (liveClipRef.current) {
-          window.beamDesktop?.writeClipboardText(entry.content);
-        }
-      },
-      onClipboardHistory: setClipboardItems,
       onSignal: () => {},
       onStatusChange: setCloudStatus,
     });
 
     signalingRef.current = sig;
     void sig.connect();
-
-    const offClip = window.beamDesktop?.onClipboardChanged((text) => {
-      if (!liveClipRef.current) return;
-      void sig.sendClipboard(text).then((entry) => {
-        setClipboardItems((prev) => [entry, ...prev].slice(0, 30));
-      });
-    });
 
     const offLanPeers = window.beamDesktop?.onLanPeers(setLanPeers);
     const offProgress = window.beamDesktop?.onTransferProgress((item) => {
@@ -206,7 +182,6 @@ export default function App() {
     });
 
     return () => {
-      offClip?.();
       offLanPeers?.();
       offProgress?.();
       offPrompt?.();
@@ -300,21 +275,6 @@ export default function App() {
     await sendPathsToPeer(peer, paths);
   };
 
-  const handleSendClipboard = async (override?: string) => {
-    const val = (override ?? clipInput).trim();
-    if (!val || !signalingRef.current) return;
-    const entry = await signalingRef.current.sendClipboard(val);
-    setClipboardItems((prev) => [entry, ...prev].slice(0, 30));
-    if (!override) setClipInput("");
-  };
-
-  const handlePasteAndBeam = async () => {
-    const text = (await window.beamDesktop?.getClipboardText()) || "";
-    if (text.trim()) {
-      await handleSendClipboard(text);
-    }
-  };
-
   const toggleTrust = (deviceId: string) => {
     setTrustedIds((prev) =>
       prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId]
@@ -331,7 +291,48 @@ export default function App() {
     setShowSettings(false);
   };
 
-  const activeTransfers = transfers.filter((t) => t.status === "transferring");
+  const handleSoftDelete = (id: string) => {
+    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
+  };
+
+  const handleRestore = (id: string) => {
+    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleHardDelete = async (id: string, deleteDiskFile: boolean) => {
+    const target = transfers.find((t) => t.id === id);
+    if (deleteDiskFile && target?.savedPath) {
+      await window.beamDesktop?.deleteSavedFile(target.savedPath);
+    }
+    setTransfers((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const handleClearVisible = (ids: string[]) => {
+    const setIds = new Set(ids);
+    const now = Date.now();
+    setTransfers((prev) =>
+      prev.map((t) =>
+        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+      )
+    );
+  };
+
+  const handleRestoreAllTrash = () => {
+    setTransfers((prev) => prev.map((t) => (t.deletedAt ? { ...t, deletedAt: undefined } : t)));
+  };
+
+  const handleEmptyTrash = async (deleteDiskFiles: boolean) => {
+    if (deleteDiskFiles) {
+      for (const t of transfers) {
+        if (t.deletedAt && t.savedPath && t.direction === "receive" && t.status === "completed") {
+          await window.beamDesktop?.deleteSavedFile(t.savedPath);
+        }
+      }
+    }
+    setTransfers((prev) => prev.filter((t) => !t.deletedAt));
+  };
+
+  const activeTransfers = transfers.filter((t) => !t.deletedAt && t.status === "transferring");
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-50 dark:bg-[#09090b] text-zinc-950 dark:text-zinc-100 select-none overflow-hidden border border-zinc-200 dark:border-zinc-800/80">
@@ -418,7 +419,6 @@ export default function App() {
         <div className="inline-flex rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1">
           {[
             { id: "drop" as HubTab, label: "Drop", badge: mergedPeers.length, Icon: Radio },
-            { id: "clipboard" as HubTab, label: "Clipboard", badge: clipboardItems.length, Icon: Clipboard },
             { id: "transfers" as HubTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
           ].map(({ id, label, badge, Icon }) => {
             const active = tab === id;
@@ -446,9 +446,9 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 text-[11px] text-zinc-500">
-          <span>Shortcut:</span>
+          <span>Show/Hide:</span>
           <kbd className="rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px]">
-            Ctrl+Alt+V
+            Ctrl+Alt+B
           </kbd>
         </div>
       </div>
@@ -575,123 +575,18 @@ export default function App() {
           </>
         )}
 
-        {tab === "clipboard" && (
-          <div className="space-y-3 max-w-2xl mx-auto">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs text-zinc-500">
-                Any link, OTP, or snippet copied syncs across your paired devices
-              </div>
-              <button
-                type="button"
-                onClick={() => void handlePasteAndBeam()}
-                className="rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-3.5 py-1.5 text-xs font-semibold shrink-0"
-              >
-                Paste &amp; Beam
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendClipboard();
-              }}
-              className="flex gap-2"
-            >
-              <input
-                type="text"
-                value={clipInput}
-                onChange={(e) => setClipInput(e.target.value)}
-                placeholder="Type or paste a link, OTP, or snippet..."
-                className="flex-1 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3.5 py-2.5 text-sm outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-4 py-2.5 text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Beam</span>
-              </button>
-            </form>
-
-            <div className="space-y-2">
-              {clipboardItems.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-zinc-300 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-                  No active clips yet. Press <code className="font-mono">Ctrl+Alt+V</code> anytime.
-                </div>
-              ) : (
-                clipboardItems.map((c) => (
-                  <div
-                    key={c.id}
-                    className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[10px] text-zinc-500 mb-0.5 font-medium">{c.senderName}</div>
-                      <p className="text-xs break-all line-clamp-3">{c.content}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        window.beamDesktop?.writeClipboardText(c.content);
-                        setCopiedId(c.id);
-                        window.setTimeout(() => setCopiedId(null), 1500);
-                      }}
-                      className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 shrink-0"
-                    >
-                      {copiedId === c.id ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
         {tab === "transfers" && (
-          <div className="space-y-2.5 max-w-2xl mx-auto">
-            {transfers.length === 0 ? (
-              <div className="rounded-3xl border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center text-xs text-zinc-500">
-                Received movies, PDFs &amp; photos save straight into <code>Downloads\Beam</code>.
-              </div>
-            ) : (
-              transfers.map((t) => {
-                const pct =
-                  t.fileSize > 0
-                    ? Math.min(100, Math.round((t.bytesTransferred / t.fileSize) * 100))
-                    : 0;
-                return (
-                  <div
-                    key={t.id}
-                    className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileTypeIcon name={t.fileName} />
-                        <div className="min-w-0">
-                          <div className="font-semibold truncate">{t.fileName}</div>
-                          <div className="text-[11px] text-zinc-500">
-                            {t.direction === "send" ? "To" : "From"} {t.peerName} &bull; {formatBytes(t.fileSize)}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="font-semibold text-emerald-500 shrink-0">
-                        {t.status === "transferring" ? `${pct}% (${formatSpeed(t.speedBps)})` : t.status}
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-500"
-                        style={{ width: `${t.status === "completed" ? 100 : pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+          <TransferHistoryPanel
+            transfers={transfers}
+            onSoftDelete={handleSoftDelete}
+            onRestore={handleRestore}
+            onHardDelete={handleHardDelete}
+            onClearVisible={handleClearVisible}
+            onRestoreAllTrash={handleRestoreAllTrash}
+            onEmptyTrash={handleEmptyTrash}
+            onOpenFile={(savedPath) => void window.beamDesktop?.openSavedFile(savedPath)}
+            onShowInFolder={(savedPath) => window.beamDesktop?.showInFolder(savedPath)}
+          />
         )}
       </main>
 
@@ -773,17 +668,6 @@ export default function App() {
                   className="w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3.5 py-2.5 font-mono text-sm uppercase outline-none"
                 />
               </div>
-
-              <button
-                type="button"
-                onClick={() => setLiveClipSync((v) => !v)}
-                className="w-full flex items-center justify-between rounded-2xl border border-zinc-200 dark:border-zinc-800 px-3.5 py-2.5 text-xs"
-              >
-                <span className="font-medium">Auto-Sync Windows Clipboard</span>
-                <span className={`font-semibold ${liveClipSync ? "text-emerald-500" : "text-zinc-400"}`}>
-                  {liveClipSync ? "On" : "Off"}
-                </span>
-              </button>
 
               <button
                 type="button"
