@@ -32,14 +32,21 @@ export interface TransferItem {
   mimeType: string;
   peerId: string;
   peerName: string;
+  peerKind?: DeviceKind;
   direction: "send" | "receive";
   transport: "lan-http" | "webrtc";
   status: "pending-accept" | "transferring" | "completed" | "declined" | "failed";
   bytesTransferred: number;
   speedBps: number;
+  avgSpeedBps?: number;
+  durationMs?: number;
   savedPath?: string;
+  localUri?: string;
+  downloadUrl?: string;
   error?: string;
   createdAt: number;
+  completedAt?: number;
+  deletedAt?: number;
 }
 
 export interface LocalDeviceProfile {
@@ -176,8 +183,6 @@ export class AndroidSignalingClient {
   private roomHash = "";
   private heartbeatTimer: number | null = null;
   private onPeers: (peers: PeerDevice[]) => void;
-  private onClip: (entry: ClipboardEntry) => void;
-  private onClipHistory: (entries: ClipboardEntry[]) => void;
   private onLanOffer: (offer: LanOfferSignal) => void;
   private onStatus: (status: "offline" | "connecting" | "connected") => void;
 
@@ -187,16 +192,12 @@ export class AndroidSignalingClient {
     profile: LocalDeviceProfile,
     callbacks: {
       onPeers: (peers: PeerDevice[]) => void;
-      onClip: (entry: ClipboardEntry) => void;
-      onClipHistory: (entries: ClipboardEntry[]) => void;
       onLanOffer: (offer: LanOfferSignal) => void;
       onStatus: (status: "offline" | "connecting" | "connected") => void;
     }
   ) {
     this.profile = profile;
     this.onPeers = callbacks.onPeers;
-    this.onClip = callbacks.onClip;
-    this.onClipHistory = callbacks.onClipHistory;
     this.onLanOffer = callbacks.onLanOffer;
     this.onStatus = callbacks.onStatus;
 
@@ -257,13 +258,6 @@ export class AndroidSignalingClient {
       this.onPeers(list);
     });
 
-    ch.on("broadcast", { event: "clipboard" }, ({ payload }) => {
-      const entry = payload as ClipboardEntry | undefined;
-      if (entry && entry.senderDeviceId !== this.profile.deviceId) {
-        this.onClip(entry);
-      }
-    });
-
     ch.on("broadcast", { event: "signal" }, ({ payload }) => {
       const sig = payload as LanOfferSignal | undefined;
       if (sig?.type === "lan-offer" && sig.toDeviceId === this.profile.deviceId) {
@@ -275,7 +269,6 @@ export class AndroidSignalingClient {
       if (status === "SUBSCRIBED") {
         this.onStatus("connected");
         await this.track();
-        await this.fetchHistory();
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         this.onStatus("offline");
       }
@@ -310,65 +303,5 @@ export class AndroidSignalingClient {
         updatedAt: Date.now(),
       });
     } catch {}
-  }
-
-  private async fetchHistory(): Promise<void> {
-    if (!this.client || !this.roomHash) return;
-    try {
-      const { data, error } = await this.client
-        .from("beam_clipboard")
-        .select("*")
-        .eq("room_hash", this.roomHash)
-        .gt("expires_at", new Date().toISOString())
-        .order("created_at", { ascending: false })
-        .limit(20);
-      if (error || !Array.isArray(data)) return;
-      this.onClipHistory(
-        data.map((r) => ({
-          id: String(r.id),
-          senderDeviceId: String(r.sender_device_id),
-          senderName: String(r.sender_name),
-          senderKind: r.sender_kind as DeviceKind,
-          kind: r.kind as ClipboardEntry["kind"],
-          content: String(r.content),
-          createdAt: String(r.created_at),
-          expiresAt: String(r.expires_at),
-        }))
-      );
-    } catch {}
-  }
-
-  async sendClipboard(content: string): Promise<ClipboardEntry> {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
-    const entry: ClipboardEntry = {
-      id: newUuid(),
-      senderDeviceId: this.profile.deviceId,
-      senderName: this.profile.name,
-      senderKind: this.profile.kind,
-      kind: classifyClipboard(content),
-      content: content.slice(0, 50000),
-      createdAt: now.toISOString(),
-      expiresAt,
-    };
-
-    if (this.channel) {
-      await this.channel.send({ type: "broadcast", event: "clipboard", payload: entry });
-    }
-    if (this.client && this.roomHash) {
-      try {
-        await this.client.from("beam_clipboard").insert({
-          id: entry.id,
-          room_hash: this.roomHash,
-          sender_device_id: entry.senderDeviceId,
-          sender_name: entry.senderName,
-          sender_kind: entry.senderKind,
-          kind: entry.kind,
-          content: entry.content,
-          expires_at: entry.expiresAt,
-        });
-      } catch {}
-    }
-    return entry;
   }
 }
