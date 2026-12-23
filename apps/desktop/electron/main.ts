@@ -198,62 +198,80 @@ function buildGuestDropHtml(token: string, deviceName: string): string {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Beam Drop &rarr; ${safeName}</title>
 <style>
-  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#09090b; color:#f4f4f5; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:16px; }
-  .card { width:100%; max-width:400px; border:1px solid #27272a; background:#111114; border-radius:24px; padding:24px; text-align:center; }
-  h1 { font-size:20px; margin:0 0 6px; }
-  p { color:#a1a1aa; font-size:13px; margin:0 0 20px; }
-  label { display:block; background:#fff; color:#09090b; font-weight:600; font-size:14px; padding:14px 18px; border-radius:16px; cursor:pointer; }
-  input { display:none; }
-  .bar { margin-top:16px; height:6px; background:#27272a; border-radius:99px; overflow:hidden; display:none; }
-  .fill { height:100%; width:0%; background:#10b981; transition:width .1s; }
-  .status { margin-top:12px; font-size:12px; color:#d4d4d8; min-height:18px; }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(circle at top right,rgba(16,185,129,.14),transparent 45%),#070709;color:#f4f4f5;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:18px}
+  .card{width:100%;max-width:440px;border:1px solid rgba(255,255,255,.1);background:rgba(17,17,20,.88);backdrop-filter:blur(18px);border-radius:28px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+  .badge{display:inline-flex;align-items:center;gap:6px;background:rgba(16,185,129,.14);color:#34d399;font-size:11px;font-weight:700;padding:4px 10px;border-radius:99px;margin-bottom:10px}
+  .dot{width:6px;height:6px;border-radius:50%;background:#10b981}
+  h1{font-size:20px;margin:0 0 4px;letter-spacing:-.02em}
+  p{color:#a1a1aa;font-size:12.5px;margin:0 0 18px;line-height:1.5}
+  .dz{display:block;border:1.5px dashed rgba(255,255,255,.16);background:rgba(255,255,255,.03);border-radius:20px;padding:26px 16px;text-align:center;cursor:pointer;transition:.2s}
+  .dz.over,.dz:hover{border-color:#10b981;background:rgba(16,185,129,.08)}
+  .btn{display:inline-block;background:#fff;color:#09090b;font-weight:700;font-size:13px;padding:10px 18px;border-radius:14px;margin-bottom:8px}
+  .sub{font-size:11px;color:#71717a;display:block}
+  input{display:none}
+  .q{margin-top:14px;display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto}
+  .row{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:14px;padding:10px 12px;font-size:12px}
+  .top{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .fn{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pct{color:#34d399;font-weight:600;flex-shrink:0}
+  .bar{height:5px;background:#27272a;border-radius:99px;overflow:hidden}
+  .fill{height:100%;width:0%;background:#10b981;transition:width .08s}
 </style>
 </head>
 <body>
   <div class="card">
+    <div class="badge"><span class="dot"></span>Beam Wi-Fi Drop</div>
     <h1>Send to ${safeName}</h1>
-    <p>Direct Wi-Fi Drop (photos, PDFs, videos, multi-GB movies)</p>
-    <label>Choose Files<input id="f" type="file" multiple /></label>
-    <div id="bar" class="bar"><div id="fill" class="fill"></div></div>
-    <div id="st" class="status">Ready</div>
+    <p>Drop photos, PDFs, or multi-GB movies directly into <strong>Downloads\\Beam</strong> with zero cable.</p>
+    <label id="dz" class="dz">
+      <span class="btn">Choose Files</span>
+      <span class="sub">or drag &amp; drop here</span>
+      <input id="f" type="file" multiple />
+    </label>
+    <div id="q" class="q"></div>
   </div>
   <script>
-    const token = ${JSON.stringify(token)};
-    const input = document.getElementById("f");
-    const bar = document.getElementById("bar");
-    const fill = document.getElementById("fill");
-    const st = document.getElementById("st");
-    input.addEventListener("change", async () => {
-      const files = Array.from(input.files || []);
-      if (!files.length) return;
-      bar.style.display = "block";
-      for (const file of files) {
-        st.textContent = "Sending " + file.name + "...";
-        await new Promise((resolve) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open("POST", "/beam-upload");
-          xhr.setRequestHeader("X-Beam-Token", token);
-          xhr.setRequestHeader("X-Beam-File-Name", encodeURIComponent(file.name));
-          xhr.setRequestHeader("X-Beam-File-Size", String(file.size));
-          xhr.setRequestHeader("X-Beam-Sender-Name", encodeURIComponent("Wi-Fi Guest"));
-          xhr.setRequestHeader("X-Beam-Paired", "0");
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable) {
-              const p = Math.round((e.loaded / e.total) * 100);
-              fill.style.width = p + "%";
-              st.textContent = file.name + " (" + p + "%)";
-            }
+    const token=${JSON.stringify(token)},input=document.getElementById("f"),dz=document.getElementById("dz"),q=document.getElementById("q");
+    const fmt=b=>b<1048576?(b/1024).toFixed(0)+" KB":b<1073741824?(b/1048576).toFixed(1)+" MB":(b/1073741824).toFixed(2)+" GB";
+    async function sendBatch(list){
+      const files=Array.from(list||[]);
+      for(const file of files){
+        const row=document.createElement("div");
+        row.className="row";
+        row.innerHTML='<div class="top"><span class="fn"></span><span class="pct">0%</span></div><div class="bar"><div class="fill"></div></div>';
+        row.querySelector(".fn").textContent=file.name+" ("+fmt(file.size)+")";
+        q.prepend(row);
+        const pct=row.querySelector(".pct"),fill=row.querySelector(".fill");
+        await new Promise(resolve=>{
+          const xhr=new XMLHttpRequest(),t0=Date.now();
+          xhr.open("POST","/beam-upload");
+          xhr.setRequestHeader("X-Beam-Token",token);
+          xhr.setRequestHeader("X-Beam-File-Name",encodeURIComponent(file.name));
+          xhr.setRequestHeader("X-Beam-File-Size",String(file.size));
+          xhr.setRequestHeader("X-Beam-Sender-Name",encodeURIComponent("Wi-Fi Guest"));
+          xhr.setRequestHeader("X-Beam-Paired","0");
+          xhr.upload.onprogress=e=>{
+            if(!e.lengthComputable)return;
+            const p=Math.round((e.loaded/e.total)*100),sec=Math.max(.1,(Date.now()-t0)/1000),spd=fmt(e.loaded/sec)+"/s";
+            fill.style.width=p+"%";
+            pct.textContent=p+"% • "+spd;
           };
-          xhr.onload = () => {
-            st.textContent = xhr.status < 300 ? "Sent " + file.name : "Declined or failed";
+          xhr.onload=()=>{
+            if(xhr.status<300){fill.style.width="100%";pct.textContent="Sent";}
+            else{pct.style.color="#f87171";pct.textContent="Declined";}
             resolve();
           };
-          xhr.onerror = () => { st.textContent = "Transfer failed"; resolve(); };
+          xhr.onerror=()=>{pct.style.color="#f87171";pct.textContent="Failed";resolve();};
           xhr.send(file);
         });
       }
-      input.value = "";
-    });
+      input.value="";
+    }
+    input.addEventListener("change",()=>sendBatch(input.files));
+    dz.addEventListener("dragover",e=>{e.preventDefault();dz.classList.add("over");});
+    dz.addEventListener("dragleave",()=>dz.classList.remove("over"));
+    dz.addEventListener("drop",e=>{e.preventDefault();dz.classList.remove("over");sendBatch(e.dataTransfer?.files);});
   </script>
 </body>
 </html>`;
