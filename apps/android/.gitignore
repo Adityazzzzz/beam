@@ -1,0 +1,11 @@
+node_modules
+dist
+release/*.apk
+release/*.aab
+android/.gradle
+android/local.properties
+android/build
+android/app/build
+android/capacitor-cordova-android-plugins/build
+android/.idea
+*.iml
