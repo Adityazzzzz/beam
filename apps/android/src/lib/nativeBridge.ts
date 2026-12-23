@@ -60,8 +60,8 @@ interface BeamNativePluginInterface {
     peerId: string;
     peerName: string;
   }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
-  readClipboard(): Promise<{ text: string }>;
-  writeClipboard(options: { text: string }): Promise<void>;
+  openSavedFile(options: { savedPath?: string; localUri?: string }): Promise<{ ok: boolean; error?: string }>;
+  deleteSavedFile(options: { savedPath?: string; localUri?: string }): Promise<{ ok: boolean; error?: string }>;
   addListener(
     eventName: "beamShare",
     cb: (data: NativeShareBundle) => void
@@ -154,32 +154,28 @@ export async function downloadUrlToBeam(options: {
   return BeamNative.downloadUrlToBeam(options);
 }
 
-export async function readNativeClipboard(): Promise<string> {
-  if (Capacitor.isNativePlatform()) {
-    try {
-      const res = await BeamNative.readClipboard();
-      return res?.text ?? "";
-    } catch {
-      return "";
-    }
-  }
+export async function openNativeSavedFile(options: {
+  savedPath?: string;
+  localUri?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, error: "Not native Android" };
   try {
-    return await navigator.clipboard.readText();
+    return await BeamNative.openSavedFile(options);
   } catch {
-    return "";
+    return { ok: false, error: "Open failed" };
   }
 }
 
-export async function writeNativeClipboard(text: string): Promise<void> {
-  if (Capacitor.isNativePlatform()) {
-    try {
-      await BeamNative.writeClipboard({ text });
-      return;
-    } catch {}
-  }
+export async function deleteNativeSavedFile(options: {
+  savedPath?: string;
+  localUri?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, error: "Not native Android" };
   try {
-    await navigator.clipboard.writeText(text);
-  } catch {}
+    return await BeamNative.deleteSavedFile(options);
+  } catch {
+    return { ok: false, error: "Delete failed" };
+  }
 }
 
 export function onBeamShare(cb: (data: NativeShareBundle) => void): () => void {
