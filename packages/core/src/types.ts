@@ -41,15 +41,21 @@ export interface TransferItem {
   mimeType: string;
   peerId: string;
   peerName: string;
+  peerKind?: DeviceKind;
   direction: TransferDirection;
   transport: TransferTransport;
   status: TransferStatus;
   bytesTransferred: number;
   speedBps: number;
+  avgSpeedBps?: number;
+  durationMs?: number;
   savedPath?: string;
+  localUri?: string;
   downloadUrl?: string;
   error?: string;
   createdAt: number;
+  completedAt?: number;
+  deletedAt?: number;
 }
 
 export interface PendingIncomingOffer {
