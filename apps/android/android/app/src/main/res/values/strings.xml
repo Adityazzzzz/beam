@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Beam</string>
+    <string name="title_activity_main">Beam</string>
+    <string name="package_name">com.beam.drop</string>
+    <string name="custom_url_scheme">com.beam.drop</string>
+</resources>
