@@ -62,6 +62,13 @@ interface BeamNativePluginInterface {
   }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
   openSavedFile(options: { savedPath?: string; localUri?: string }): Promise<{ ok: boolean; error?: string }>;
   deleteSavedFile(options: { savedPath?: string; localUri?: string }): Promise<{ ok: boolean; error?: string }>;
+  cancelTransfer(options: { transferId: string }): Promise<{ ok: boolean }>;
+  getMediaThumbnail(options: { uri: string }): Promise<{ dataUrl: string | null }>;
+  saveExportToDownloads(options: {
+    fileName: string;
+    mimeType: string;
+    content: string;
+  }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
   addListener(
     eventName: "beamShare",
     cb: (data: NativeShareBundle) => void
@@ -175,6 +182,39 @@ export async function deleteNativeSavedFile(options: {
     return await BeamNative.deleteSavedFile(options);
   } catch {
     return { ok: false, error: "Delete failed" };
+  }
+}
+
+export async function cancelNativeTransfer(transferId: string): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await BeamNative.cancelTransfer({ transferId });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeMediaThumbnail(uri: string): Promise<string | null> {
+  if (!Capacitor.isNativePlatform() || !uri) return null;
+  try {
+    const res = await BeamNative.getMediaThumbnail({ uri });
+    return res?.dataUrl || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveNativeExport(options: {
+  fileName: string;
+  mimeType: string;
+  content: string;
+}): Promise<{ ok: boolean; savedPath?: string; error?: string }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, error: "Not native Android" };
+  try {
+    return await BeamNative.saveExportToDownloads(options);
+  } catch {
+    return { ok: false, error: "Export failed" };
   }
 }
 
