@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   classifyFileCategory,
   computeHistoryStats,
+  exportHistoryToCsv,
+  exportHistoryToJson,
   filterAndSortHistory,
   formatBytes,
   formatDuration,
@@ -18,13 +20,16 @@ import {
   type HistoryStatusFilter,
   type HistoryViewMode,
   type TransferItem,
+  type TrashPurgeDays,
 } from "@beam/core";
 import {
   ArrowDownLeft,
   ArrowDownToLine,
   ArrowUpRight,
-  ChevronDown,
+  Check,
+  CheckSquare,
   ChevronUp,
+  Download,
   FileArchive,
   FileText,
   Film,
@@ -34,10 +39,13 @@ import {
   Info,
   Laptop,
   Music,
+  Play,
   RotateCcw,
+  RotateCw,
   Search,
   SlidersHorizontal,
   Smartphone,
+  Square,
   Tablet,
   Trash2,
   X,
@@ -45,12 +53,20 @@ import {
 
 interface TransferHistoryPanelProps {
   transfers: TransferItem[];
+  purgeDays: TrashPurgeDays;
+  onChangePurgeDays: (days: TrashPurgeDays) => void;
   onSoftDelete: (id: string) => void;
+  onSoftDeleteMany: (ids: string[]) => void;
   onRestore: (id: string) => void;
+  onRestoreMany: (ids: string[]) => void;
   onHardDelete: (id: string) => void;
+  onHardDeleteMany: (ids: string[]) => void;
   onClearVisible: (ids: string[]) => void;
   onRestoreAllTrash: () => void;
   onEmptyTrash: () => void;
+  onCancelTransfer?: (id: string) => void;
+  onRetryTransfer?: (item: TransferItem) => void;
+  canRetryTransfer?: (item: TransferItem) => boolean;
 }
 
 function CategoryIcon({ item }: { item: TransferItem }) {
@@ -70,6 +86,27 @@ function CategoryIcon({ item }: { item: TransferItem }) {
   }
 }
 
+function TransferThumb({ item }: { item: TransferItem }) {
+  const cat = classifyFileCategory(item.fileName, item.mimeType);
+  if (item.thumbDataUrl && (cat === "image" || cat === "video")) {
+    return (
+      <div className="relative w-9 h-9 rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-800 shrink-0 mt-0.5 border border-zinc-200 dark:border-zinc-800">
+        <img src={item.thumbDataUrl} alt="" className="w-full h-full object-cover" />
+        {cat === "video" && (
+          <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+            <Play className="w-3 h-3 text-white fill-white" />
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0 mt-0.5">
+      <CategoryIcon item={item} />
+    </div>
+  );
+}
+
 function HostKindIcon({ kind }: { kind?: TransferItem["peerKind"] }) {
   switch (kind) {
     case "desktop":
@@ -83,14 +120,32 @@ function HostKindIcon({ kind }: { kind?: TransferItem["peerKind"] }) {
   }
 }
 
+function downloadTextFile(fileName: string, mimeType: string, content: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export function TransferHistoryPanel({
   transfers,
+  purgeDays,
+  onChangePurgeDays,
   onSoftDelete,
+  onSoftDeleteMany,
   onRestore,
+  onRestoreMany,
   onHardDelete,
+  onHardDeleteMany,
   onClearVisible,
   onRestoreAllTrash,
   onEmptyTrash,
+  onCancelTransfer,
+  onRetryTransfer,
+  canRetryTransfer,
 }: TransferHistoryPanelProps) {
   const [view, setView] = useState<HistoryViewMode>("active");
   const [search, setSearch] = useState("");
@@ -105,6 +160,9 @@ export function TransferHistoryPanel({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmHardId, setConfirmHardId] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
 
   const trashCount = useMemo(() => transfers.filter((t) => Boolean(t.deletedAt)).length, [transfers]);
   const activeCount = transfers.length - trashCount;
@@ -128,6 +186,21 @@ export function TransferHistoryPanel({
   const groups = useMemo(() => groupHistoryItems(filtered, groupBy), [filtered, groupBy]);
   const stats = useMemo(() => computeHistoryStats(filtered), [filtered]);
 
+  useEffect(() => {
+    const visibleSet = new Set(filtered.map((t) => t.id));
+    setSelectedIds((prev) => prev.filter((id) => visibleSet.has(id)));
+  }, [filtered]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedItems = useMemo(
+    () => filtered.filter((t) => selectedSet.has(t.id)),
+    [filtered, selectedSet]
+  );
+  const selectedBytes = useMemo(
+    () => selectedItems.reduce((acc, t) => acc + (t.fileSize || t.bytesTransferred || 0), 0),
+    [selectedItems]
+  );
+
   const hasActiveFilters =
     host !== "all" ||
     direction !== "all" ||
@@ -145,9 +218,28 @@ export function TransferHistoryPanel({
     setCategory("all");
   };
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleExport = (fmt: "csv" | "json") => {
+    const source = selectedItems.length > 0 ? selectedItems : filtered;
+    if (source.length === 0) return;
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (fmt === "csv") {
+      downloadTextFile(`beam-transfers-${stamp}.csv`, "text/csv;charset=utf-8", exportHistoryToCsv(source));
+    } else {
+      downloadTextFile(
+        `beam-transfers-${stamp}.json`,
+        "application/json;charset=utf-8",
+        exportHistoryToJson(source)
+      );
+    }
+  };
+
   return (
     <div className="max-w-3xl mx-auto space-y-3.5">
-      {/* Header Row: View Switch + Bulk Actions */}
+      {/* Header Row: View Switch + Export + Select + Bulk Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-2xl bg-zinc-200/70 dark:bg-zinc-900 p-1 gap-1">
           <button
@@ -155,6 +247,8 @@ export function TransferHistoryPanel({
             onClick={() => {
               setView("active");
               setHost("all");
+              setSelectedIds([]);
+              setConfirmBatchDelete(false);
             }}
             className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
               view === "active"
@@ -169,6 +263,8 @@ export function TransferHistoryPanel({
             onClick={() => {
               setView("trash");
               setHost("all");
+              setSelectedIds([]);
+              setConfirmBatchDelete(false);
             }}
             className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition flex items-center gap-1.5 ${
               view === "trash"
@@ -185,8 +281,50 @@ export function TransferHistoryPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {view === "active" && filtered.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filtered.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode((s) => {
+                    if (s) setSelectedIds([]);
+                    return !s;
+                  });
+                  setConfirmBatchDelete(false);
+                }}
+                className={`flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                  selectMode
+                    ? "border-zinc-900 dark:border-white bg-zinc-900 dark:bg-white text-white dark:text-zinc-950"
+                    : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>Select</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleExport("csv")}
+                className="flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                title="Export CSV"
+              >
+                <Download className="w-3 h-3" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport("json")}
+                className="flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                title="Export JSON"
+              >
+                <Download className="w-3 h-3" />
+                <span>JSON</span>
+              </button>
+            </>
+          )}
+
+          {view === "active" && filtered.length > 0 && !selectMode && (
             <button
               type="button"
               onClick={() => onClearVisible(filtered.map((t) => t.id))}
@@ -195,48 +333,154 @@ export function TransferHistoryPanel({
               Clear {hasActiveFilters ? "Filtered" : "All"}
             </button>
           )}
-          {view === "trash" && trashCount > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={onRestoreAllTrash}
-                className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
+          {view === "trash" && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value={purgeDays}
+                onChange={(e) => onChangePurgeDays(Number(e.target.value) as TrashPurgeDays)}
+                aria-label="Auto-purge removed logs"
+                className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium outline-none"
+                title="Auto-purge expired Removed logs"
               >
-                Restore All
-              </button>
-              {!confirmEmptyTrash ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmEmptyTrash(true)}
-                  className="rounded-xl bg-red-500/15 text-red-500 px-3 py-1.5 text-xs font-semibold hover:bg-red-500/25 transition"
-                >
-                  Empty Trash
-                </button>
-              ) : (
-                <div className="flex items-center gap-1">
+                <option value={0}>Auto-purge: Off</option>
+                <option value={7}>Auto-purge: 7d</option>
+                <option value={30}>Auto-purge: 30d</option>
+              </select>
+
+              {trashCount > 0 && !selectMode && (
+                <>
                   <button
                     type="button"
-                    onClick={() => {
-                      onEmptyTrash();
-                      setConfirmEmptyTrash(false);
-                    }}
-                    className="rounded-xl bg-red-600 text-white px-2.5 py-1.5 text-xs font-semibold"
+                    onClick={onRestoreAllTrash}
+                    className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
                   >
-                    Confirm Delete All
+                    Restore All
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmEmptyTrash(false)}
-                    className="rounded-xl border border-zinc-300 dark:border-zinc-700 px-2 py-1.5 text-xs"
-                  >
-                    Cancel
-                  </button>
-                </div>
+                  {!confirmEmptyTrash ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(true)}
+                      className="rounded-xl bg-red-500/15 text-red-500 px-3 py-1.5 text-xs font-semibold hover:bg-red-500/25 transition"
+                    >
+                      Empty Trash
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onEmptyTrash();
+                          setConfirmEmptyTrash(false);
+                        }}
+                        className="rounded-xl bg-red-600 text-white px-2.5 py-1.5 text-xs font-semibold"
+                      >
+                        Confirm Delete All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmEmptyTrash(false)}
+                        className="rounded-xl border border-zinc-300 dark:border-zinc-700 px-2 py-1.5 text-xs"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
-            </>
+            </div>
           )}
         </div>
       </div>
+
+      {/* Multi-Select Action Bar */}
+      {selectMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3.5 py-2.5 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold">
+              {selectedIds.length} selected {selectedBytes > 0 ? `(${formatBytes(selectedBytes)})` : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(filtered.map((t) => t.id))}
+              className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white underline"
+            >
+              Select All ({filtered.length})
+            </button>
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds([]);
+                  setConfirmBatchDelete(false);
+                }}
+                className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white underline"
+              >
+                None
+              </button>
+            )}
+          </div>
+
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {view === "active" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSoftDeleteMany(selectedIds);
+                    setSelectedIds([]);
+                  }}
+                  className="rounded-xl bg-red-500/15 text-red-500 px-3 py-1.5 font-semibold"
+                >
+                  Remove ({selectedIds.length})
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreMany(selectedIds);
+                      setSelectedIds([]);
+                    }}
+                    className="rounded-xl bg-emerald-500/15 text-emerald-500 px-3 py-1.5 font-semibold"
+                  >
+                    Restore ({selectedIds.length})
+                  </button>
+                  {!confirmBatchDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBatchDelete(true)}
+                      className="rounded-xl bg-red-600 text-white px-3 py-1.5 font-semibold"
+                    >
+                      Delete Forever ({selectedIds.length})
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onHardDeleteMany(selectedIds);
+                          setSelectedIds([]);
+                          setConfirmBatchDelete(false);
+                        }}
+                        className="rounded-xl bg-red-600 text-white px-3 py-1.5 font-semibold"
+                      >
+                        Confirm Permanent
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBatchDelete(false)}
+                        className="rounded-xl border border-zinc-300 dark:border-zinc-700 px-2.5 py-1.5"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Summary Metadata Strip */}
       {transfers.length > 0 && (
@@ -503,20 +747,52 @@ export function TransferHistoryPanel({
                       ? Math.min(100, Math.round((t.bytesTransferred / t.fileSize) * 100))
                       : 0;
                   const isExpanded = expandedId === t.id;
+                  const isSelected = selectedSet.has(t.id);
+                  const isActiveStream = t.status === "transferring" || t.status === "pending-accept";
                   const extLabel = getFileExtensionLabel(t.fileName);
                   const dur = formatDuration(t.durationMs);
                   const spd = t.avgSpeedBps || t.speedBps || 0;
+                  const showRetry = Boolean(
+                    onRetryTransfer &&
+                      t.direction === "send" &&
+                      !isActiveStream &&
+                      view === "active" &&
+                      (!canRetryTransfer || canRetryTransfer(t))
+                  );
 
                   return (
                     <div
                       key={t.id}
-                      className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75 p-3.5 space-y-2"
+                      onClick={() => {
+                        if (selectMode) toggleSelect(t.id);
+                      }}
+                      className={`rounded-2xl border p-3.5 space-y-2 transition ${
+                        isSelected
+                          ? "border-zinc-900 dark:border-white bg-zinc-100/80 dark:bg-zinc-900"
+                          : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75"
+                      } ${selectMode ? "cursor-pointer" : ""}`}
                     >
                       <div className="flex items-start justify-between gap-2.5 text-xs">
                         <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                          <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0 mt-0.5">
-                            <CategoryIcon item={t} />
-                          </div>
+                          {selectMode && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSelect(t.id);
+                              }}
+                              className="mt-2.5 text-zinc-500 shrink-0"
+                            >
+                              {isSelected ? (
+                                <span className="w-4 h-4 rounded bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center">
+                                  <Check className="w-3 h-3" />
+                                </span>
+                              ) : (
+                                <Square className="w-4 h-4" />
+                              )}
+                            </button>
+                          )}
+                          <TransferThumb item={t} />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               <span className="font-semibold truncate text-[13px]">{t.fileName}</span>
@@ -549,7 +825,12 @@ export function TransferHistoryPanel({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => {
+                            if (selectMode) e.stopPropagation();
+                          }}
+                        >
                           <span
                             className={`text-[11px] font-semibold mr-1 ${
                               t.status === "completed"
@@ -567,6 +848,28 @@ export function TransferHistoryPanel({
                                   ? "Waiting"
                                   : t.status}
                           </span>
+
+                          {isActiveStream && onCancelTransfer && (
+                            <button
+                              type="button"
+                              onClick={() => onCancelTransfer(t.id)}
+                              className="px-2 py-1 rounded-lg bg-red-500/15 text-red-500 font-semibold text-[10px]"
+                              title="Cancel Transfer"
+                            >
+                              Cancel
+                            </button>
+                          )}
+
+                          {showRetry && (
+                            <button
+                              type="button"
+                              onClick={() => onRetryTransfer!(t)}
+                              className="p-1.5 rounded-lg text-amber-500 hover:bg-amber-500/15"
+                              title="Re-send / Retry"
+                            >
+                              <RotateCw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -609,7 +912,7 @@ export function TransferHistoryPanel({
                         </div>
                       </div>
 
-                      {(t.status === "transferring" || t.status === "pending-accept" || t.status === "failed") && (
+                      {(isActiveStream || t.status === "failed") && (
                         <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
                           <div
                             className={`h-full ${
