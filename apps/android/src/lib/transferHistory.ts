@@ -159,6 +159,11 @@ export function mergeTransferUpdate(prev: TransferItem[], incoming: TransferItem
   const idx = prev.findIndex((t) => t.id === incoming.id);
   const existing = idx >= 0 ? prev[idx] : undefined;
 
+  // If user already removed this transfer while active, ignore further in-flight progress ticks
+  if (existing?.deletedAt && (incoming.status === "transferring" || incoming.status === "pending-accept")) {
+    return prev;
+  }
+
   const createdAt = existing?.createdAt || incoming.createdAt || now;
   const merged: TransferItem = {
     ...(existing || {}),
