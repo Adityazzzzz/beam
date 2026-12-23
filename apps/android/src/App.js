@@ -230,7 +230,7 @@ export default function App() {
         }
         for (const file of files) {
             const tid = newUuid();
-            await streamUriToLan({
+            const res = await streamUriToLan({
                 transferId: tid,
                 uri: file.uri,
                 fileName: file.name,
@@ -241,6 +241,9 @@ export default function App() {
                 peerId: peer.deviceId,
                 peerName: peer.name,
             });
+            if (res && !res.ok && res.error) {
+                flashToast(res.error);
+            }
         }
     };
     const handleTapPeer = async (peer) => {
@@ -289,7 +292,7 @@ export default function App() {
         setShowSettingsSheet(false);
         flashToast("Device settings updated");
     };
-    const activeTransfers = transfers.filter((t) => t.status === "transferring");
+    const activeTransfers = transfers.filter((t) => t.status === "transferring" || t.status === "pending-accept");
     const navItems = [
         { id: "drop", label: "Drop", badge: mergedPeers.length || undefined, Icon: Radio },
         { id: "clipboard", label: "Clipboard", badge: clipboardItems.length || undefined, Icon: Clipboard },
@@ -314,7 +317,9 @@ export default function App() {
                                                 const pct = t.fileSize > 0
                                                     ? Math.min(100, Math.round((t.bytesTransferred / t.fileSize) * 100))
                                                     : 0;
-                                                return (_jsxs("div", { className: "rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5 space-y-2", children: [_jsxs("div", { className: "flex items-center justify-between gap-2 text-xs", children: [_jsx("span", { className: "font-semibold truncate", children: t.fileName }), _jsxs("span", { className: "text-emerald-500 font-semibold shrink-0", children: [pct, "% \u2022 ", formatSpeed(t.speedBps)] })] }), _jsx("div", { className: "h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden", children: _jsx("div", { className: "h-full bg-emerald-500", style: { width: `${pct}%` } }) })] }, t.id));
+                                                return (_jsxs("div", { className: "rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5 space-y-2", children: [_jsxs("div", { className: "flex items-center justify-between gap-2 text-xs", children: [_jsx("span", { className: "font-semibold truncate", children: t.fileName }), _jsx("span", { className: `font-semibold shrink-0 ${t.status === "pending-accept" ? "text-amber-500" : "text-emerald-500"}`, children: t.status === "pending-accept"
+                                                                        ? "Waiting for PC..."
+                                                                        : `${pct}% • ${formatSpeed(t.speedBps)}` })] }), _jsx("div", { className: "h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden", children: _jsx("div", { className: `h-full ${t.status === "pending-accept" ? "bg-amber-500 animate-pulse" : "bg-emerald-500"}`, style: { width: `${t.status === "pending-accept" ? 35 : pct}%` } }) })] }, t.id));
                                             })] }))] })), tab === "clipboard" && (_jsxs("div", { className: "max-w-2xl mx-auto space-y-4", children: [_jsxs("div", { className: "flex items-center justify-between gap-2", children: [_jsxs("div", { children: [_jsx("h2", { className: "text-base font-semibold", children: "Universal Clipboard" }), _jsx("p", { className: "text-xs text-zinc-500", children: "Auto-expires in 10 minutes across your paired devices" })] }), _jsx("button", { type: "button", onClick: () => void handlePasteAndBeam(), className: "rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 px-3.5 py-2 text-xs font-semibold active:scale-95 transition shrink-0", children: "Paste & Beam" })] }), _jsxs("form", { onSubmit: (e) => {
                                             e.preventDefault();
                                             void handleBeamClip();
@@ -334,7 +339,15 @@ export default function App() {
                                                                     ? `${pct}% (${formatSpeed(t.speedBps)})`
                                                                     : t.status === "completed"
                                                                         ? "Saved"
-                                                                        : t.status })] }), _jsx("div", { className: "h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden", children: _jsx("div", { className: `h-full ${t.status === "completed" ? "bg-emerald-500" : "bg-zinc-900 dark:bg-white"}`, style: { width: `${t.status === "completed" ? 100 : pct}%` } }) })] }, t.id));
+                                                                        : t.status === "pending-accept"
+                                                                            ? "Waiting for PC"
+                                                                            : "Failed" })] }), _jsx("div", { className: "h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden", children: _jsx("div", { className: `h-full ${t.status === "completed"
+                                                                ? "bg-emerald-500"
+                                                                : t.status === "failed"
+                                                                    ? "bg-red-500"
+                                                                    : t.status === "pending-accept"
+                                                                        ? "bg-amber-500"
+                                                                        : "bg-zinc-900 dark:bg-white"}`, style: { width: `${t.status === "completed" || t.status === "failed" ? 100 : pct}%` } }) }), t.error && (_jsx("div", { className: `text-[11px] break-words ${t.status === "failed" ? "text-red-500 dark:text-red-400" : "text-amber-500"}`, children: t.error }))] }, t.id));
                                         }) }))] }))] })] }), _jsx("nav", { className: "md:hidden safe-bottom shrink-0 grid grid-cols-3 border-t border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-[#09090b]/95 backdrop-blur px-2 pt-1.5", children: navItems.map(({ id, label, badge, Icon }) => {
                     const active = tab === id;
                     return (_jsxs("button", { type: "button", onClick: () => setTab(id), className: `flex flex-col items-center justify-center py-1.5 rounded-xl transition ${active
