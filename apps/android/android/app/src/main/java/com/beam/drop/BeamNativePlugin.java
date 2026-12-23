@@ -452,8 +452,88 @@ public class BeamNativePlugin extends Plugin {
         });
     }
 
+    @PluginMethod
+    public void openSavedFile(PluginCall call) {
+        String uriStr = call.getString("localUri", "");
+        String savedPath = call.getString("savedPath", "");
+        try {
+            String targetName = (savedPath != null && !savedPath.isEmpty()) ? savedPath : uriStr;
+            String ext = "";
+            int dot = targetName != null ? targetName.lastIndexOf('.') : -1;
+            if (dot >= 0 && dot < targetName.length() - 1) {
+                ext = targetName.substring(dot + 1).toLowerCase(Locale.US);
+            }
+            String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mime == null || mime.isEmpty()) mime = "*/*";
+
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (uriStr != null && !uriStr.isEmpty()) {
+                Uri uri = Uri.parse(uriStr);
+                String crType = getContext().getContentResolver().getType(uri);
+                intent.setDataAndType(uri, crType != null ? crType : mime);
+            } else if (savedPath != null && !savedPath.isEmpty()) {
+                File f = new File(savedPath);
+                if (!f.exists()) {
+                    f = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Beam/" + f.getName());
+                }
+                intent.setDataAndType(Uri.fromFile(f), mime);
+            } else {
+                call.reject("Missing file location");
+                return;
+            }
+            getContext().startActivity(Intent.createChooser(intent, "Open with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void deleteSavedFile(PluginCall call) {
+        String uriStr = call.getString("localUri", "");
+        String savedPath = call.getString("savedPath", "");
+        boolean deleted = false;
+        try {
+            if (uriStr != null && !uriStr.isEmpty()) {
+                int count = getContext().getContentResolver().delete(Uri.parse(uriStr), null, null);
+                deleted = count > 0;
+            }
+            if (!deleted && savedPath != null && !savedPath.isEmpty()) {
+                File f = new File(savedPath);
+                if (!f.exists()) {
+                    f = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Beam/" + f.getName());
+                }
+                if (f.exists()) {
+                    deleted = f.delete();
+                } else {
+                    deleted = true;
+                }
+            }
+            JSObject res = new JSObject();
+            res.put("ok", deleted);
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
     private JSObject makeTransferJson(String id, String fileName, long fileSize, String peerId, String peerName,
             String direction, String status, long bytes, double speedBps, long createdAt, String error) {
+        return makeTransferJson(id, fileName, fileSize, peerId, peerName, direction, status, bytes, speedBps, createdAt, error, null, null);
+    }
+
+    private JSObject makeTransferJson(String id, String fileName, long fileSize, String peerId, String peerName,
+            String direction, String status, long bytes, double speedBps, long createdAt, String error,
+            String savedPath, String localUri) {
         JSObject obj = new JSObject();
         obj.put("id", id);
         obj.put("fileName", fileName);
@@ -468,6 +548,8 @@ public class BeamNativePlugin extends Plugin {
         obj.put("speedBps", speedBps);
         obj.put("createdAt", createdAt);
         if (error != null) obj.put("error", error);
+        if (savedPath != null) obj.put("savedPath", savedPath);
+        if (localUri != null) obj.put("localUri", localUri);
         return obj;
     }
 
@@ -525,9 +607,11 @@ public class BeamNativePlugin extends Plugin {
             cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
             cr.update(itemUri, cv, null, null);
 
+            String savedRelPath = "Downloads/Beam/" + fileName;
             emitProgress(makeTransferJson(transferId, fileName, expectedLen > 0 ? expectedLen : received,
-                    peerId, peerName, "receive", "completed", received, 0, startedAt, null));
-            return "Downloads/Beam/" + fileName;
+                    peerId, peerName, "receive", "completed", received, 0, startedAt, null,
+                    savedRelPath, itemUri.toString()));
+            return savedRelPath;
         } else {
             File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Beam");
             if (!dir.exists()) dir.mkdirs();
@@ -545,7 +629,8 @@ public class BeamNativePlugin extends Plugin {
                 out.flush();
             }
             emitProgress(makeTransferJson(transferId, fileName, expectedLen > 0 ? expectedLen : received,
-                    peerId, peerName, "receive", "completed", received, 0, startedAt, null));
+                    peerId, peerName, "receive", "completed", received, 0, startedAt, null,
+                    dest.getAbsolutePath(), null));
             return dest.getAbsolutePath();
         }
     }
@@ -798,9 +883,11 @@ public class BeamNativePlugin extends Plugin {
                             headers.getOrDefault("content-length", "0")));
                 } catch (Exception ignored) {
                 }
+                String senderId = headers.getOrDefault("x-beam-sender-id", "lan-peer");
+                if (senderId.trim().isEmpty()) senderId = "lan-peer";
                 String senderName = sanitizeFileName(headers.getOrDefault("x-beam-sender-name", "Peer Device"));
                 String tid = UUID.randomUUID().toString();
-                writeStreamToDownloads(in, fileSize, fileName, tid, "lan-peer", senderName, System.currentTimeMillis());
+                writeStreamToDownloads(in, fileSize, fileName, tid, senderId, senderName, System.currentTimeMillis());
                 sendSimpleResponse(out, 200, "application/json", "{\"ok\":true}");
                 return;
             }
