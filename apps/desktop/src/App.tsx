@@ -563,7 +563,7 @@ export default function App() {
                 <Icon className="w-3.5 h-3.5" />
                 <span>{label}</span>
                 {badge > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-black text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-zinc-950 text-[10px] font-bold">
                     {badge}
                   </span>
                 )}
@@ -1021,7 +1021,7 @@ export default function App() {
               className="rounded-3xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 p-4 shadow-2xl space-y-3"
             >
               <div>
-                <div className="text-[11px] font-semibold text-amber-500">Incoming File Drop</div>
+                <div className="text-[11px] font-semibold text-emerald-500">Incoming File Drop</div>
                 <div className="text-sm font-semibold truncate">{p.fileName}</div>
                 <div className="text-xs text-zinc-500">
                   From {p.fromName} &bull; {formatBytes(p.fileSize)}
