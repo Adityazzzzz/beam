@@ -42,8 +42,9 @@ export interface BeamDesktopAPI {
     autoAcceptPaired: boolean;
     trustedIds?: string[];
   }) => void;
-  getClipboardText: () => Promise<string>;
-  writeClipboardText: (text: string) => void;
+  openSavedFile: (filePath: string) => Promise<boolean>;
+  showInFolder: (filePath: string) => void;
+  deleteSavedFile: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   pickFiles: () => Promise<string[]>;
   getPathForFile: (file: File) => string;
   sendFileToLanUrl: (payload: {
@@ -64,7 +65,6 @@ export interface BeamDesktopAPI {
   minimizeWindow: () => void;
   hideWindow: () => void;
   resolveIncomingPrompt: (transferId: string, accept: boolean) => void;
-  onClipboardChanged: (cb: (text: string) => void) => () => void;
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => () => void;
   onTransferProgress: (cb: (item: DesktopTransferEvent) => void) => () => void;
   onIncomingPrompt: (cb: (prompt: DesktopIncomingPrompt) => void) => () => void;
