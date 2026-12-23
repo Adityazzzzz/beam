@@ -383,15 +383,52 @@ export default function App() {
   };
 
   const handleSoftDelete = (id: string) => {
-    setTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, deletedAt: Date.now() } : t)));
+    const target = transfers.find((t) => t.id === id);
+    if (target && (target.status === "transferring" || target.status === "pending-accept")) {
+      handleCancelTransfer(id);
+    }
+    setTransfers((prev) =>
+      prev.map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              status:
+                t.status === "transferring" || t.status === "pending-accept" ? "failed" : t.status,
+              error:
+                t.status === "transferring" || t.status === "pending-accept"
+                  ? "Cancelled & removed"
+                  : t.error,
+              speedBps: 0,
+              deletedAt: Date.now(),
+            }
+          : t
+      )
+    );
   };
 
   const handleSoftDeleteMany = (ids: string[]) => {
     const setIds = new Set(ids);
     const now = Date.now();
+    for (const t of transfers) {
+      if (setIds.has(t.id) && (t.status === "transferring" || t.status === "pending-accept")) {
+        handleCancelTransfer(t.id);
+      }
+    }
     setTransfers((prev) =>
       prev.map((t) =>
-        setIds.has(t.id) && t.status !== "transferring" ? { ...t, deletedAt: now } : t
+        setIds.has(t.id)
+          ? {
+              ...t,
+              status:
+                t.status === "transferring" || t.status === "pending-accept" ? "failed" : t.status,
+              error:
+                t.status === "transferring" || t.status === "pending-accept"
+                  ? "Cancelled & removed"
+                  : t.error,
+              speedBps: 0,
+              deletedAt: now,
+            }
+          : t
       )
     );
   };
@@ -408,8 +445,11 @@ export default function App() {
   };
 
   const handleHardDelete = (id: string) => {
+    const target = transfers.find((t) => t.id === id);
+    if (target && (target.status === "transferring" || target.status === "pending-accept")) {
+      handleCancelTransfer(id);
+    }
     setTransfers((prev) => {
-      const target = prev.find((t) => t.id === id);
       if (target?.downloadUrl) URL.revokeObjectURL(target.downloadUrl);
       return prev.filter((t) => t.id !== id);
     });
@@ -417,6 +457,11 @@ export default function App() {
 
   const handleHardDeleteMany = (ids: string[]) => {
     const setIds = new Set(ids);
+    for (const t of transfers) {
+      if (setIds.has(t.id) && (t.status === "transferring" || t.status === "pending-accept")) {
+        handleCancelTransfer(t.id);
+      }
+    }
     setTransfers((prev) => {
       for (const t of prev) {
         if (setIds.has(t.id) && t.downloadUrl) URL.revokeObjectURL(t.downloadUrl);
@@ -575,11 +620,12 @@ export default function App() {
         {tab === "drop" && (
           <>
             {peers.length === 0 ? (
-              <div className="rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-12 text-center space-y-4">
-                <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
-                  <span className="absolute inset-0 rounded-full border-2 border-zinc-400/50 dark:border-zinc-600 beam-pulse" />
-                  <div className="w-12 h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center">
-                    <Radio className="w-6 h-6" />
+              <div className="relative overflow-hidden rounded-3xl border border-zinc-200 dark:border-zinc-800/90 bg-gradient-to-b from-white to-zinc-50/80 dark:from-zinc-900/70 dark:to-zinc-950 p-12 text-center space-y-4">
+                <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                  <span className="absolute inset-0 rounded-full border border-emerald-500/35 beam-pulse" />
+                  <span className="absolute inset-2 rounded-full border border-zinc-400/30 dark:border-zinc-600/50 beam-pulse" style={{ animationDelay: "0.7s" }} />
+                  <div className="w-12 h-12 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shadow-lg">
+                    <Radio className="w-5 h-5" />
                   </div>
                 </div>
                 <div>
@@ -607,7 +653,7 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {peers.map((peer) => {
                   const dragging = dragPeerId === peer.deviceId;
                   return (
@@ -625,23 +671,40 @@ export default function App() {
                           void sendFilesToPeer(peer, e.dataTransfer.files);
                         }
                       }}
-                      className={`rounded-3xl border p-4 flex flex-col justify-between gap-4 transition ${
+                      className={`group relative overflow-hidden rounded-3xl border p-4 flex flex-col justify-between gap-4 transition-all duration-200 ${
                         dragging
-                          ? "border-zinc-900 dark:border-white bg-zinc-100 dark:bg-zinc-800"
-                          : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/75"
+                          ? "border-orange-500 bg-orange-500/10 scale-[1.01]"
+                          : peer.paired
+                            ? "border-emerald-500/35 bg-gradient-to-br from-emerald-500/[0.08] via-white to-white dark:from-emerald-500/[0.08] dark:via-zinc-900/90 dark:to-zinc-950 shadow-[0_12px_30px_-14px_rgba(16,185,129,0.28)]"
+                            : "border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/75 hover:border-zinc-300 dark:hover:border-zinc-700 hover:-translate-y-0.5"
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                          <DeviceIcon kind={peer.kind} />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-semibold text-sm truncate">{peer.name}</div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-emerald-500 font-medium mt-0.5">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                            <span>{peer.via === "both" ? "LAN + P2P Ready" : "WebRTC P2P"}</span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition ${
+                              peer.paired
+                                ? "bg-emerald-500/15 text-emerald-500 ring-1 ring-emerald-500/30"
+                                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
+                            }`}
+                          >
+                            <DeviceIcon kind={peer.kind} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm truncate">{peer.name}</div>
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium mt-0.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                              <span className={peer.lanUrl ? "text-emerald-500" : "text-zinc-500"}>
+                                {peer.via === "both" ? "LAN Direct + Cloud" : "WebRTC P2P"}
+                              </span>
+                            </div>
                           </div>
                         </div>
+                        {peer.paired && (
+                          <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500 shrink-0">
+                            Paired
+                          </span>
+                        )}
                       </div>
 
                       <button
@@ -650,7 +713,7 @@ export default function App() {
                           targetPeerRef.current = peer;
                           fileInputRef.current?.click();
                         }}
-                        className="w-full flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 py-2.5 text-xs font-semibold hover:opacity-90 active:scale-[0.99] transition"
+                        className="w-full flex items-center justify-center gap-2 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 py-2.5 text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition shadow-sm"
                       >
                         <ArrowUpRight className="w-4 h-4" />
                         <span>{dragging ? "Drop to Send!" : "Send Files / Movies"}</span>
