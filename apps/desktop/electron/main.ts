@@ -1,0 +1,705 @@
+import crypto from "node:crypto";
+import dgram from "node:dgram";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  shell,
+  Tray,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from "electron";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const preloadPath = path.join(__dirname, "preload.cjs");
+const rendererUrl = process.env.VITE_DEV_SERVER_URL;
+const rendererHtml = path.join(__dirname, "../dist/index.html");
+
+const UDP_DISCOVERY_PORT = 48481;
+const HTTP_BASE_PORT = 4848;
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+
+let lanServerPort = HTTP_BASE_PORT;
+const lanToken = crypto.randomBytes(12).toString("hex");
+let myIdentity = {
+  deviceId: "",
+  name: "Windows PC",
+  roomCode: "",
+  autoAcceptPaired: true,
+  trustedIds: [] as string[],
+};
+
+let lastClipText = "";
+let lastInjectedClipText = "";
+const hostedFiles = new Map<string, { filePath: string; fileName: string; fileSize: number }>();
+const pendingPrompts = new Map<string, (accepted: boolean) => void>();
+const lanPeers = new Map<
+  string,
+  {
+    deviceId: string;
+    name: string;
+    kind: "desktop" | "android" | "tablet" | "web";
+    roomCode: string;
+    lanUrl: string;
+    lanToken: string;
+    lastSeenAt: number;
+  }
+>();
+
+function getBeamDownloadsDir(): string {
+  const dir = path.join(app.getPath("downloads"), "Beam");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function getLocalLanIp(): string {
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const addr of list) {
+      if (addr.family === "IPv4" && !addr.internal && !addr.address.startsWith("169.254.")) {
+        return addr.address;
+      }
+    }
+  }
+  return "127.0.0.1";
+}
+
+function getLanUrl(): string {
+  return `http://${getLocalLanIp()}:${lanServerPort}`;
+}
+
+function sanitizeFileName(raw: string): string {
+  const base = path.basename(decodeURIComponent(raw || "beam-file")).trim();
+  const clean = base.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "beam-file";
+  return clean.slice(0, 180);
+}
+
+function uniqueDestPath(dir: string, fileName: string): string {
+  const ext = path.extname(fileName);
+  const stem = path.basename(fileName, ext);
+  let candidate = path.join(dir, fileName);
+  let counter = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(dir, `${stem} (${counter})${ext}`);
+    counter += 1;
+  }
+  return candidate;
+}
+
+function createTrayIcon() {
+  const svg = `<svg width="32" height="32" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+    <rect width="32" height="32" rx="8" fill="#09090b"/>
+    <path d="M9 21.5L22.5 9.5M22.5 9.5H14M22.5 9.5V18" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <circle cx="9.5" cy="21" r="2.3" fill="#ffffff"/>
+  </svg>`;
+  return nativeImage.createFromDataURL(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`
+  );
+}
+
+function isKnownSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 920,
+    height: 640,
+    minWidth: 680,
+    minHeight: 500,
+    frame: false,
+    backgroundColor: "#09090b",
+    show: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  if (rendererUrl) {
+    void mainWindow.loadURL(rendererUrl);
+  } else {
+    void mainWindow.loadFile(rendererHtml);
+  }
+
+  mainWindow.on("close", (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+}
+
+function buildGuestDropHtml(token: string, deviceName: string): string {
+  const safeName = deviceName.replace(/[<>&"']/g, "");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Beam Drop &rarr; ${safeName}</title>
+<style>
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#09090b; color:#f4f4f5; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:16px; }
+  .card { width:100%; max-width:400px; border:1px solid #27272a; background:#111114; border-radius:24px; padding:24px; text-align:center; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  p { color:#a1a1aa; font-size:13px; margin:0 0 20px; }
+  label { display:block; background:#fff; color:#09090b; font-weight:600; font-size:14px; padding:14px 18px; border-radius:16px; cursor:pointer; }
+  input { display:none; }
+  .bar { margin-top:16px; height:6px; background:#27272a; border-radius:99px; overflow:hidden; display:none; }
+  .fill { height:100%; width:0%; background:#10b981; transition:width .1s; }
+  .status { margin-top:12px; font-size:12px; color:#d4d4d8; min-height:18px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Send to ${safeName}</h1>
+    <p>Direct Wi-Fi Drop (photos, PDFs, videos, multi-GB movies)</p>
+    <label>Choose Files<input id="f" type="file" multiple /></label>
+    <div id="bar" class="bar"><div id="fill" class="fill"></div></div>
+    <div id="st" class="status">Ready</div>
+  </div>
+  <script>
+    const token = ${JSON.stringify(token)};
+    const input = document.getElementById("f");
+    const bar = document.getElementById("bar");
+    const fill = document.getElementById("fill");
+    const st = document.getElementById("st");
+    input.addEventListener("change", async () => {
+      const files = Array.from(input.files || []);
+      if (!files.length) return;
+      bar.style.display = "block";
+      for (const file of files) {
+        st.textContent = "Sending " + file.name + "...";
+        await new Promise((resolve) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", "/beam-upload");
+          xhr.setRequestHeader("X-Beam-Token", token);
+          xhr.setRequestHeader("X-Beam-File-Name", encodeURIComponent(file.name));
+          xhr.setRequestHeader("X-Beam-File-Size", String(file.size));
+          xhr.setRequestHeader("X-Beam-Sender-Name", encodeURIComponent("Wi-Fi Guest"));
+          xhr.setRequestHeader("X-Beam-Paired", "0");
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) {
+              const p = Math.round((e.loaded / e.total) * 100);
+              fill.style.width = p + "%";
+              st.textContent = file.name + " (" + p + "%)";
+            }
+          };
+          xhr.onload = () => {
+            st.textContent = xhr.status < 300 ? "Sent " + file.name : "Declined or failed";
+            resolve();
+          };
+          xhr.onerror = () => { st.textContent = "Transfer failed"; resolve(); };
+          xhr.send(file);
+        });
+      }
+      input.value = "";
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function askIncomingConfirmation(transferId: string, fromName: string, fileName: string, fileSize: number, paired: boolean): Promise<boolean> {
+  if (paired && myIdentity.autoAcceptPaired) {
+    return Promise.resolve(true);
+  }
+  showMainWindow();
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      pendingPrompts.delete(transferId);
+      resolve(false);
+    }, 60000);
+
+    pendingPrompts.set(transferId, (accepted) => {
+      clearTimeout(timeout);
+      pendingPrompts.delete(transferId);
+      resolve(accepted);
+    });
+
+    mainWindow?.webContents.send("desktop:incoming-prompt", {
+      transferId,
+      fromName,
+      fileName,
+      fileSize,
+      paired,
+    });
+  });
+}
+
+function startLanHttpServer() {
+  const server = http.createServer(async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "X-Beam-Token, X-Beam-File-Name, X-Beam-File-Size, X-Beam-Sender-Name, X-Beam-Paired, Content-Type");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const parsed = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+    if (req.method === "GET" && parsed.pathname === "/ping") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, name: myIdentity.name }));
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/") {
+      if (parsed.searchParams.get("token") !== lanToken) {
+        res.writeHead(403, { "Content-Type": "text/plain" });
+        res.end("Invalid or expired Beam QR link.");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(buildGuestDropHtml(lanToken, myIdentity.name));
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname.startsWith("/beam-file/")) {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const fileId = parsed.pathname.replace("/beam-file/", "");
+      const meta = hostedFiles.get(fileId);
+      if (!meta || !fs.existsSync(meta.filePath)) {
+        res.writeHead(404);
+        res.end("File not found");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(meta.fileSize),
+        "Content-Disposition": `attachment; filename="${encodeURIComponent(meta.fileName)}"`,
+      });
+      fs.createReadStream(meta.filePath).pipe(res);
+      return;
+    }
+
+    if (req.method === "POST" && parsed.pathname === "/beam-upload") {
+      const incomingToken = String(req.headers["x-beam-token"] || "");
+      const senderId = String(req.headers["x-beam-sender-id"] || "");
+      const senderRoom = String(req.headers["x-beam-room"] || "").trim().toUpperCase();
+      if (incomingToken !== lanToken) {
+        res.writeHead(403);
+        res.end("Unauthorized token");
+        return;
+      }
+
+      const rawName = String(req.headers["x-beam-file-name"] || "beam-file");
+      const fileName = sanitizeFileName(rawName);
+      const fileSize = Math.max(0, Number(req.headers["x-beam-file-size"] || req.headers["content-length"] || 0));
+      const senderName = decodeURIComponent(String(req.headers["x-beam-sender-Name"] || req.headers["x-beam-sender-name"] || "Peer Device"));
+      const isSameRoom = Boolean(myIdentity.roomCode && senderRoom && senderRoom === myIdentity.roomCode);
+      const isTrusted = isSameRoom || (Boolean(senderId) && myIdentity.trustedIds.includes(senderId));
+      const transferId = crypto.randomUUID();
+      const startedAt = Date.now();
+
+      req.pause();
+      const approved = await askIncomingConfirmation(transferId, senderName, fileName, fileSize, isTrusted);
+      if (!approved) {
+        res.writeHead(403);
+        res.end("Declined");
+        req.destroy();
+        return;
+      }
+
+      const downloadsDir = getBeamDownloadsDir();
+      const destPath = uniqueDestPath(downloadsDir, fileName);
+      const writer = fs.createWriteStream(destPath);
+      let bytesReceived = 0;
+      let lastReport = 0;
+
+      req.on("data", (chunk: Buffer) => {
+        bytesReceived += chunk.length;
+        const now = Date.now();
+        if (now - lastReport > 140) {
+          lastReport = now;
+          const elapsed = Math.max(0.1, (now - startedAt) / 1000);
+          mainWindow?.webContents.send("desktop:transfer-progress", {
+            id: transferId,
+            fileName,
+            fileSize: fileSize || bytesReceived,
+            mimeType: "application/octet-stream",
+            peerId: "lan-peer",
+            peerName: senderName,
+            direction: "receive",
+            transport: "lan-http",
+            status: "transferring",
+            bytesTransferred: bytesReceived,
+            speedBps: bytesReceived / elapsed,
+            createdAt: startedAt,
+          });
+        }
+      });
+
+      writer.on("finish", () => {
+        mainWindow?.webContents.send("desktop:transfer-progress", {
+          id: transferId,
+          fileName,
+          fileSize: fileSize || bytesReceived,
+          mimeType: "application/octet-stream",
+          peerId: "lan-peer",
+          peerName: senderName,
+          direction: "receive",
+          transport: "lan-http",
+          status: "completed",
+          bytesTransferred: bytesReceived,
+          speedBps: 0,
+          savedPath: destPath,
+          createdAt: startedAt,
+        });
+        new Notification({
+          title: `Received ${fileName}`,
+          body: `Saved to Downloads\\Beam (${senderName})`,
+        }).show();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, savedPath: destPath }));
+      });
+
+      writer.on("error", () => {
+        res.writeHead(500);
+        res.end("Disk write failed");
+      });
+
+      req.pipe(writer);
+      req.resume();
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("Not found");
+  });
+
+  server.on("error", () => {
+    lanServerPort += 1;
+    if (lanServerPort < HTTP_BASE_PORT + 20) {
+      server.listen(lanServerPort, "0.0.0.0");
+    }
+  });
+
+  server.listen(lanServerPort, "0.0.0.0");
+}
+
+function startUdpDiscovery() {
+  const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+
+  sock.on("message", (msg) => {
+    try {
+      const data = JSON.parse(msg.toString("utf8")) as {
+        magic?: string;
+        deviceId?: string;
+        name?: string;
+        kind?: "desktop" | "android" | "tablet" | "web";
+        roomCode?: string;
+        lanUrl?: string;
+        lanToken?: string;
+      };
+      if (data.magic !== "BEAM_V1" || !data.deviceId || data.deviceId === myIdentity.deviceId) return;
+
+      lanPeers.set(data.deviceId, {
+        deviceId: data.deviceId,
+        name: data.name || "Nearby Device",
+        kind: data.kind || "android",
+        roomCode: data.roomCode || "",
+        lanUrl: data.lanUrl || "",
+        lanToken: data.lanToken || "",
+        lastSeenAt: Date.now(),
+      });
+      mainWindow?.webContents.send("desktop:lan-peers", Array.from(lanPeers.values()));
+    } catch {
+      // Ignore invalid UDP packet
+    }
+  });
+
+  sock.bind(UDP_DISCOVERY_PORT, () => {
+    try {
+      sock.setBroadcast(true);
+    } catch {}
+  });
+
+  setInterval(() => {
+    const now = Date.now();
+    let pruned = false;
+    for (const [id, peer] of lanPeers.entries()) {
+      if (now - peer.lastSeenAt > 9000) {
+        lanPeers.delete(id);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      mainWindow?.webContents.send("desktop:lan-peers", Array.from(lanPeers.values()));
+    }
+
+    if (!myIdentity.deviceId) return;
+    const beacon = Buffer.from(
+      JSON.stringify({
+        magic: "BEAM_V1",
+        deviceId: myIdentity.deviceId,
+        name: myIdentity.name,
+        kind: "desktop",
+        roomCode: myIdentity.roomCode,
+        lanUrl: getLanUrl(),
+        lanToken,
+      }),
+      "utf8"
+    );
+    try {
+      sock.send(beacon, 0, beacon.length, UDP_DISCOVERY_PORT, "255.255.255.255");
+    } catch {}
+  }, 2500);
+}
+
+app.whenReady().then(() => {
+  startLanHttpServer();
+  startUdpDiscovery();
+  createMainWindow();
+
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip("Beam — Cross-Device Drop & Clipboard");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open Beam", click: () => showMainWindow() },
+      {
+        label: "Beam Clipboard Now (Ctrl+Alt+V)",
+        click: () => {
+          const text = clipboard.readText().trim();
+          if (text) mainWindow?.webContents.send("desktop:clipboard-changed", text);
+        },
+      },
+      { label: "Open Downloads\\Beam", click: () => void shell.openPath(getBeamDownloadsDir()) },
+      { type: "separator" },
+      {
+        label: "Quit Beam",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ])
+  );
+  tray.on("click", () => showMainWindow());
+
+  globalShortcut.register("CommandOrControl+Alt+V", () => {
+    const text = clipboard.readText().trim();
+    if (text) {
+      mainWindow?.webContents.send("desktop:clipboard-changed", text);
+      new Notification({ title: "Beamed Clipboard", body: text.slice(0, 80) }).show();
+    }
+  });
+
+  globalShortcut.register("CommandOrControl+Alt+B", () => {
+    if (mainWindow?.isVisible()) {
+      mainWindow.hide();
+    } else {
+      showMainWindow();
+    }
+  });
+
+  lastClipText = clipboard.readText().trim();
+  setInterval(() => {
+    const cur = clipboard.readText().trim();
+    if (cur && cur !== lastClipText && cur !== lastInjectedClipText) {
+      lastClipText = cur;
+      mainWindow?.webContents.send("desktop:clipboard-changed", cur);
+    }
+  }, 900);
+
+  ipcMain.handle("desktop:get-lan-info", (event) => {
+    if (!isKnownSender(event)) return null;
+    return {
+      lanUrl: getLanUrl(),
+      lanToken,
+      downloadsDir: getBeamDownloadsDir(),
+    };
+  });
+
+  ipcMain.on("desktop:update-identity", (event, identity) => {
+    if (!isKnownSender(event) || !identity) return;
+    myIdentity = { ...myIdentity, ...identity };
+  });
+
+  ipcMain.handle("desktop:read-clipboard", (event) => {
+    if (!isKnownSender(event)) return "";
+    return clipboard.readText();
+  });
+
+  ipcMain.on("desktop:write-clipboard", (event, text: string) => {
+    if (!isKnownSender(event) || typeof text !== "string") return;
+    lastInjectedClipText = text.trim();
+    lastClipText = lastInjectedClipText;
+    clipboard.writeText(text);
+  });
+
+  ipcMain.handle("desktop:pick-files", async (event) => {
+    if (!isKnownSender(event) || !mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      properties: ["openFile", "multiSelections"],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle("desktop:host-file", (event, filePath: string) => {
+    if (!isKnownSender(event) || typeof filePath !== "string" || !fs.existsSync(filePath)) {
+      return null;
+    }
+    const stat = fs.statSync(filePath);
+    const id = crypto.randomUUID();
+    const fileName = path.basename(filePath);
+    hostedFiles.set(id, { filePath, fileName, fileSize: stat.size });
+    return {
+      id,
+      fileName,
+      fileSize: stat.size,
+      lanDownloadUrl: `${getLanUrl()}/beam-file/${id}?token=${lanToken}`,
+    };
+  });
+
+  ipcMain.handle("desktop:send-lan-file", (event, payload) => {
+    if (!isKnownSender(event) || !payload?.filePath || !payload?.targetLanUrl) {
+      return { ok: false, error: "Invalid request" };
+    }
+    const { transferId, filePath, targetLanUrl, targetToken, peerId, peerName } = payload;
+    if (!fs.existsSync(filePath)) {
+      return { ok: false, error: "File not found" };
+    }
+
+    const stat = fs.statSync(filePath);
+    const fileName = path.basename(filePath);
+    const startedAt = Date.now();
+    const target = new URL("/beam-upload", targetLanUrl);
+
+    return new Promise((resolve) => {
+      const req = http.request(
+        {
+          hostname: target.hostname,
+          port: target.port || 80,
+          path: target.pathname,
+          method: "POST",
+          headers: {
+            "X-Beam-Token": targetToken || "",
+            "X-Beam-File-Name": encodeURIComponent(fileName),
+            "X-Beam-File-Size": String(stat.size),
+            "X-Beam-Sender-Id": myIdentity.deviceId,
+            "X-Beam-Sender-Name": encodeURIComponent(myIdentity.name),
+            "X-Beam-Room": myIdentity.roomCode,
+            "X-Beam-Paired": "1",
+            "Content-Length": String(stat.size),
+          },
+        },
+        (res) => {
+          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            mainWindow?.webContents.send("desktop:transfer-progress", {
+              id: transferId,
+              fileName,
+              fileSize: stat.size,
+              mimeType: "application/octet-stream",
+              peerId,
+              peerName,
+              direction: "send",
+              transport: "lan-http",
+              status: "completed",
+              bytesTransferred: stat.size,
+              speedBps: 0,
+              createdAt: startedAt,
+            });
+            resolve({ ok: true });
+          } else {
+            resolve({ ok: false, error: `Peer returned ${res.statusCode}` });
+          }
+        }
+      );
+
+      req.on("error", (err) => resolve({ ok: false, error: err.message }));
+
+      const reader = fs.createReadStream(filePath);
+      let sent = 0;
+      let lastReport = 0;
+      reader.on("data", (chunk: Buffer | string) => {
+        sent += Buffer.byteLength(chunk);
+        const now = Date.now();
+        if (now - lastReport > 140) {
+          lastReport = now;
+          const elapsed = Math.max(0.1, (now - startedAt) / 1000);
+          mainWindow?.webContents.send("desktop:transfer-progress", {
+            id: transferId,
+            fileName,
+            fileSize: stat.size,
+            mimeType: "application/octet-stream",
+            peerId,
+            peerName,
+            direction: "send",
+            transport: "lan-http",
+            status: "transferring",
+            bytesTransferred: sent,
+            speedBps: sent / elapsed,
+            createdAt: startedAt,
+          });
+        }
+      });
+
+      reader.pipe(req);
+    });
+  });
+
+  ipcMain.on("desktop:resolve-prompt", (event, payload: { transferId: string; accept: boolean }) => {
+    if (!isKnownSender(event) || !payload?.transferId) return;
+    const cb = pendingPrompts.get(payload.transferId);
+    if (cb) cb(Boolean(payload.accept));
+  });
+
+  ipcMain.on("desktop:open-downloads", (event) => {
+    if (!isKnownSender(event)) return;
+    void shell.openPath(getBeamDownloadsDir());
+  });
+
+  ipcMain.on("desktop:minimize", (event) => {
+    if (!isKnownSender(event)) return;
+    mainWindow?.minimize();
+  });
+
+  ipcMain.on("desktop:hide", (event) => {
+    if (!isKnownSender(event)) return;
+    mainWindow?.hide();
+  });
+});
+
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+});
+
+app.on("before-quit", () => {
+  isQuitting = true;
+});
