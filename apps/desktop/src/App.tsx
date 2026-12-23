@@ -711,13 +711,24 @@ export default function App() {
                 <X className="w-4 h-4 text-zinc-400" />
               </button>
             </div>
-            <div className="bg-white rounded-2xl p-3 inline-block border border-zinc-200">
-              {qrDataUrl && <img src={qrDataUrl} alt="Wi-Fi Drop QR" className="w-44 h-44" />}
+            <div className="bg-white rounded-2xl p-3 inline-flex items-center justify-center border border-zinc-200">
+              {qrDataUrl ? (
+                <img src={qrDataUrl} alt="Wi-Fi Drop QR" className="w-44 h-44" />
+              ) : (
+                <div className="w-44 h-44 flex items-center justify-center text-xs text-zinc-500">
+                  {lanQrUrl ? "Generating QR..." : "Starting local server..."}
+                </div>
+              )}
             </div>
             <p className="text-xs text-zinc-500 leading-relaxed">
-              Scan with any phone, tablet, or laptop camera on the same Wi-Fi to drop multi-GB movies directly into{" "}
+              Scan with any phone, tablet, or laptop camera on the same Wi-Fi or Hotspot to drop multi-GB movies directly into{" "}
               <strong>Downloads\Beam</strong>.
             </p>
+            {lanQrUrl && (
+              <code className="block text-[10px] font-mono text-zinc-500 break-all bg-zinc-100 dark:bg-zinc-950 rounded-xl px-2.5 py-2">
+                {lanQrUrl}
+              </code>
+            )}
           </div>
         </div>
       )}
