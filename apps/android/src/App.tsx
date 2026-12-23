@@ -624,7 +624,7 @@ export default function App() {
                     <span>{label}</span>
                   </span>
                   {badge !== undefined && (
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-black">
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500 text-zinc-950">
                       {badge}
                     </span>
                   )}
@@ -670,9 +670,9 @@ export default function App() {
                 </div>
               </div>
               {queuedSharedFiles.length > 0 && (
-                <div className="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2.5">
+                <div className="rounded-3xl border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-300">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-300">
                       <Share2 className="w-4 h-4" />
                       <span>
                         {queuedSharedFiles.length} shared file{queuedSharedFiles.length > 1 ? "s" : ""} ready — tap a device below
@@ -835,7 +835,7 @@ export default function App() {
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold truncate">{t.fileName}</span>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className={`font-semibold ${t.status === "pending-accept" ? "text-amber-500" : "text-emerald-500"}`}>
+                            <span className={`font-semibold ${t.status === "pending-accept" ? "text-sky-500" : "text-emerald-500"}`}>
                               {t.status === "pending-accept"
                                 ? "Waiting for PC..."
                                 : `${pct}% • ${formatSpeed(t.speedBps)}`}
@@ -851,7 +851,7 @@ export default function App() {
                         </div>
                         <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
                           <div
-                            className={`h-full ${t.status === "pending-accept" ? "bg-amber-500 animate-pulse" : "bg-emerald-500"}`}
+                            className={`h-full ${t.status === "pending-accept" ? "bg-sky-500 animate-pulse" : "bg-emerald-500"}`}
                             style={{ width: `${t.status === "pending-accept" ? 35 : pct}%` }}
                           />
                         </div>
