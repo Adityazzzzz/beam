@@ -8,6 +8,7 @@ export type FileCategory = "video" | "image" | "document" | "audio" | "archive" 
 export type HistoryCategoryFilter = "all" | FileCategory;
 export type HistorySortBy = "newest" | "oldest" | "largest" | "smallest" | "fastest" | "name";
 export type HistoryGroupBy = "none" | "host" | "date";
+export type TrashPurgeDays = 0 | 7 | 30;
 
 export interface HistoryFilterOptions {
   view: HistoryViewMode;
@@ -127,15 +128,26 @@ export function loadTransferHistory(storageKey: string): TransferItem[] {
 export function saveTransferHistory(storageKey: string, items: TransferItem[]): void {
   try {
     const serializable = items.slice(0, MAX_HISTORY_ITEMS).map((item) => {
-      if (!item.downloadUrl) return item;
+      if (!item.downloadUrl && !item.thumbDataUrl) return item;
       const copy = { ...item };
       delete copy.downloadUrl;
+      delete copy.thumbDataUrl;
       return copy;
     });
     localStorage.setItem(storageKey, JSON.stringify(serializable));
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function purgeExpiredTrash(
+  items: TransferItem[],
+  purgeDays: TrashPurgeDays,
+  nowTs = Date.now()
+): TransferItem[] {
+  if (!purgeDays || purgeDays <= 0) return items;
+  const maxAgeMs = purgeDays * DAY_MS;
+  return items.filter((t) => !t.deletedAt || nowTs - t.deletedAt <= maxAgeMs);
 }
 
 export function mergeTransferUpdate(prev: TransferItem[], incoming: TransferItem): TransferItem[] {
@@ -151,7 +163,10 @@ export function mergeTransferUpdate(prev: TransferItem[], incoming: TransferItem
     peerKind: incoming.peerKind || existing?.peerKind,
     deletedAt: existing?.deletedAt,
     localUri: incoming.localUri || existing?.localUri,
+    sourceUri: incoming.sourceUri || existing?.sourceUri,
     savedPath: incoming.savedPath || existing?.savedPath,
+    sourcePath: incoming.sourcePath || existing?.sourcePath,
+    thumbDataUrl: incoming.thumbDataUrl || existing?.thumbDataUrl,
   };
 
   if (merged.status === "completed") {
@@ -327,4 +342,74 @@ export function computeHistoryStats(items: TransferItem[]): TransferHistoryStats
     receivedBytes,
     avgSpeedBps: speedCount > 0 ? speedSum / speedCount : 0,
   };
+}
+
+function csvCell(val: unknown): string {
+  const s = String(val ?? "");
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function exportHistoryToCsv(items: TransferItem[]): string {
+  const headers = [
+    "id",
+    "fileName",
+    "category",
+    "direction",
+    "status",
+    "peerName",
+    "peerId",
+    "fileSizeBytes",
+    "bytesTransferred",
+    "avgSpeedBps",
+    "durationMs",
+    "transport",
+    "createdAtIso",
+    "completedAtIso",
+    "savedPath",
+    "error",
+  ];
+  const rows = items.map((t) =>
+    [
+      t.id,
+      t.fileName,
+      classifyFileCategory(t.fileName, t.mimeType),
+      t.direction,
+      t.status,
+      t.peerName,
+      t.peerId,
+      t.fileSize,
+      t.bytesTransferred,
+      Math.round(t.avgSpeedBps || t.speedBps || 0),
+      t.durationMs || 0,
+      t.transport,
+      new Date(t.createdAt).toISOString(),
+      t.completedAt ? new Date(t.completedAt).toISOString() : "",
+      t.savedPath || t.sourcePath || "",
+      t.error || "",
+    ]
+      .map(csvCell)
+      .join(",")
+  );
+  return [headers.join(","), ...rows].join("\r\n");
+}
+
+export function exportHistoryToJson(items: TransferItem[]): string {
+  const clean = items.map((t) => {
+    const copy = { ...t };
+    delete copy.downloadUrl;
+    delete copy.thumbDataUrl;
+    return copy;
+  });
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      count: clean.length,
+      transfers: clean,
+    },
+    null,
+    2
+  );
 }
