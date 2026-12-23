@@ -1,0 +1,103 @@
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+
+export interface LanPeerBeacon {
+  deviceId: string;
+  name: string;
+  kind: "desktop" | "android" | "tablet" | "web";
+  roomCode: string;
+  lanUrl: string;
+  lanToken: string;
+  lastSeenAt: number;
+}
+
+export interface DesktopTransferEvent {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  peerId: string;
+  peerName: string;
+  direction: "send" | "receive";
+  transport: "lan-http";
+  status: "pending-accept" | "transferring" | "completed" | "declined" | "failed";
+  bytesTransferred: number;
+  speedBps: number;
+  savedPath?: string;
+  error?: string;
+  createdAt: number;
+}
+
+export interface DesktopIncomingPrompt {
+  transferId: string;
+  fromName: string;
+  fileName: string;
+  fileSize: number;
+  paired: boolean;
+}
+
+contextBridge.exposeInMainWorld("beamDesktop", {
+  getLanInfo: () =>
+    ipcRenderer.invoke("desktop:get-lan-info") as Promise<{
+      lanUrl: string;
+      lanToken: string;
+      downloadsDir: string;
+    }>,
+  updateIdentity: (identity: {
+    deviceId: string;
+    name: string;
+    roomCode: string;
+    autoAcceptPaired: boolean;
+    trustedIds?: string[];
+  }) => ipcRenderer.send("desktop:update-identity", identity),
+  getClipboardText: () => ipcRenderer.invoke("desktop:read-clipboard") as Promise<string>,
+  writeClipboardText: (text: string) => ipcRenderer.send("desktop:write-clipboard", text),
+  pickFiles: () => ipcRenderer.invoke("desktop:pick-files") as Promise<string[]>,
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return "";
+    }
+  },
+  sendFileToLanUrl: (payload: {
+    transferId: string;
+    filePath: string;
+    targetLanUrl: string;
+    targetToken?: string;
+    peerId: string;
+    peerName: string;
+  }) => ipcRenderer.invoke("desktop:send-lan-file", payload) as Promise<{ ok: boolean; error?: string }>,
+  hostFileForDownload: (filePath: string) =>
+    ipcRenderer.invoke("desktop:host-file", filePath) as Promise<{
+      id: string;
+      fileName: string;
+      fileSize: number;
+      lanDownloadUrl: string;
+    } | null>,
+  openDownloadsDir: () => ipcRenderer.send("desktop:open-downloads"),
+  minimizeWindow: () => ipcRenderer.send("desktop:minimize"),
+  hideWindow: () => ipcRenderer.send("desktop:hide"),
+  resolveIncomingPrompt: (transferId: string, accept: boolean) =>
+    ipcRenderer.send("desktop:resolve-prompt", { transferId, accept }),
+
+  onClipboardChanged: (cb: (text: string) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, text: string) => cb(text);
+    ipcRenderer.on("desktop:clipboard-changed", h);
+    return () => ipcRenderer.removeListener("desktop:clipboard-changed", h);
+  },
+  onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, peers: LanPeerBeacon[]) => cb(peers);
+    ipcRenderer.on("desktop:lan-peers", h);
+    return () => ipcRenderer.removeListener("desktop:lan-peers", h);
+  },
+  onTransferProgress: (cb: (item: DesktopTransferEvent) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, item: DesktopTransferEvent) => cb(item);
+    ipcRenderer.on("desktop:transfer-progress", h);
+    return () => ipcRenderer.removeListener("desktop:transfer-progress", h);
+  },
+  onIncomingPrompt: (cb: (prompt: DesktopIncomingPrompt) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, p: DesktopIncomingPrompt) => cb(p);
+    ipcRenderer.on("desktop:incoming-prompt", h);
+    return () => ipcRenderer.removeListener("desktop:incoming-prompt", h);
+  },
+});
