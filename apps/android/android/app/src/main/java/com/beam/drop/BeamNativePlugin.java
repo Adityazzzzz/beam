@@ -8,12 +8,16 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Base64;
+import android.util.Size;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -65,6 +69,7 @@ public class BeamNativePlugin extends Plugin {
     private final String lanToken = UUID.randomUUID().toString().replace("-", "").substring(0, 20);
     private final Map<String, JSObject> lanPeers = new ConcurrentHashMap<>();
     private final Map<String, OutboxItem> outboxOffers = new ConcurrentHashMap<>();
+    private final Map<String, Runnable> activeAborts = new ConcurrentHashMap<>();
 
     private static final class OutboxItem {
         final String transferId;
@@ -318,6 +323,16 @@ public class BeamNativePlugin extends Plugin {
         executor.execute(() -> {
             long startedAt = System.currentTimeMillis();
             long totalSize = fileSize;
+            final boolean[] cancelled = { false };
+            final HttpURLConnection[] activeConn = { null };
+            activeAborts.put(transferId, () -> {
+                cancelled[0] = true;
+                outboxOffers.remove(transferId);
+                try {
+                    if (activeConn[0] != null) activeConn[0].disconnect();
+                } catch (Exception ignored) {
+                }
+            });
             try {
                 Uri uri = Uri.parse(uriStr);
                 ContentResolver cr = getContext().getContentResolver();
@@ -340,6 +355,7 @@ public class BeamNativePlugin extends Plugin {
                                 ? targetLanUrl.substring(0, targetLanUrl.length() - 1)
                                 : targetLanUrl;
                         HttpURLConnection conn = (HttpURLConnection) new URL(base + "/beam-upload").openConnection();
+                        activeConn[0] = conn;
                         conn.setRequestMethod("POST");
                         conn.setDoOutput(true);
                         conn.setConnectTimeout(3000);
@@ -363,7 +379,7 @@ public class BeamNativePlugin extends Plugin {
 
                         try (OutputStream out = conn.getOutputStream()) {
                             int n;
-                            while ((n = in.read(buf)) != -1) {
+                            while (!cancelled[0] && (n = in.read(buf)) != -1) {
                                 out.write(buf, 0, n);
                                 sent += n;
                                 long now = System.currentTimeMillis();
@@ -371,17 +387,19 @@ public class BeamNativePlugin extends Plugin {
                                     lastEmit = now;
                                     double elapsed = Math.max(0.1, (now - startedAt) / 1000.0);
                                     emitProgress(makeTransferJson(transferId, fileName, totalSize, peerId, peerName,
-                                            "send", "transferring", sent, sent / elapsed, startedAt, null));
+                                            "send", "transferring", sent, sent / elapsed, startedAt, null, null, null, uriStr));
                                 }
                             }
+                            if (cancelled[0]) throw new IllegalStateException("Cancelled by user");
                             out.flush();
                         }
 
                         int code = conn.getResponseCode();
                         conn.disconnect();
+                        activeAborts.remove(transferId);
                         if (code >= 200 && code < 300) {
                             emitProgress(makeTransferJson(transferId, fileName, totalSize > 0 ? totalSize : sent,
-                                    peerId, peerName, "send", "completed", sent, 0, startedAt, null));
+                                    peerId, peerName, "send", "completed", sent, 0, startedAt, null, null, null, uriStr));
                             JSObject res = new JSObject();
                             res.put("ok", true);
                             call.resolve(res);
@@ -392,12 +410,15 @@ public class BeamNativePlugin extends Plugin {
                         }
                         throw new IOException("Peer returned HTTP " + code);
                     } catch (IOException networkErr) {
+                        if (cancelled[0]) {
+                            throw new IllegalStateException("Cancelled by user");
+                        }
                         // Direct push blocked (e.g., Windows Public Wi-Fi Firewall): queue in Android HTTP outbox for PC reverse-pull
                         outboxOffers.put(transferId, new OutboxItem(
                                 transferId, uriStr, fileName, totalSize, peerId, peerId, peerName, startedAt));
                         emitProgress(makeTransferJson(transferId, fileName, totalSize, peerId, peerName,
                                 "send", "pending-accept", 0, 0, startedAt,
-                                "Direct push blocked — waiting for " + peerName + " to pull"));
+                                "Direct push blocked — waiting for " + peerName + " to pull", null, null, uriStr));
                         JSObject res = new JSObject();
                         res.put("ok", true);
                         res.put("queuedForPull", true);
@@ -405,11 +426,12 @@ public class BeamNativePlugin extends Plugin {
                     }
                 }
             } catch (Exception e) {
+                activeAborts.remove(transferId);
                 emitProgress(makeTransferJson(transferId, fileName, totalSize, peerId, peerName,
-                        "send", "failed", 0, 0, startedAt, e.getMessage()));
+                        "send", "failed", 0, 0, startedAt, cancelled[0] ? "Cancelled by user" : e.getMessage(), null, null, uriStr));
                 JSObject res = new JSObject();
                 res.put("ok", false);
-                res.put("error", e.getMessage());
+                res.put("error", cancelled[0] ? "Cancelled by user" : e.getMessage());
                 call.resolve(res);
             }
         });
@@ -526,14 +548,133 @@ public class BeamNativePlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void cancelTransfer(PluginCall call) {
+        String tid = call.getString("transferId", "");
+        OutboxItem removed = outboxOffers.remove(tid);
+        Runnable abort = activeAborts.remove(tid);
+        boolean didAbort = abort != null || removed != null;
+        if (abort != null) {
+            try {
+                abort.run();
+            } catch (Exception ignored) {
+            }
+        }
+        if (removed != null) {
+            emitProgress(makeTransferJson(removed.transferId, removed.fileName, removed.fileSize,
+                    removed.peerId, removed.peerName, "send", "failed", 0, 0, removed.createdAt,
+                    "Cancelled by user", null, null, removed.uriStr));
+        }
+        JSObject res = new JSObject();
+        res.put("ok", didAbort);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getMediaThumbnail(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        if (uriStr == null || uriStr.isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("dataUrl", (String) null);
+            call.resolve(res);
+            return;
+        }
+        executor.execute(() -> {
+            String dataUrl = null;
+            try {
+                Uri uri = Uri.parse(uriStr);
+                ContentResolver cr = getContext().getContentResolver();
+                Bitmap bmp = null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        bmp = cr.loadThumbnail(uri, new Size(96, 96), null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (bmp == null) {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = 8;
+                    try (InputStream is = cr.openInputStream(uri)) {
+                        if (is != null) bmp = BitmapFactory.decodeStream(is, null, opts);
+                    }
+                }
+                if (bmp != null) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 70, baos);
+                    dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                    bmp.recycle();
+                }
+            } catch (Exception ignored) {
+            }
+            JSObject res = new JSObject();
+            res.put("dataUrl", dataUrl);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void saveExportToDownloads(PluginCall call) {
+        String fileName = sanitizeFileName(call.getString("fileName", "beam-export.csv"));
+        String mimeType = call.getString("mimeType", "text/csv");
+        String content = call.getString("content", "");
+        try {
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Beam");
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                ContentResolver cr = getContext().getContentResolver();
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IOException("MediaStore insert failed");
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new IOException("Output stream failed");
+                    out.write(bytes);
+                    out.flush();
+                }
+                cv.clear();
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(uri, cv, null, null);
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("savedPath", "Downloads/Beam/" + fileName);
+                call.resolve(res);
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Beam");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("savedPath", f.getAbsolutePath());
+                call.resolve(res);
+            }
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
     private JSObject makeTransferJson(String id, String fileName, long fileSize, String peerId, String peerName,
             String direction, String status, long bytes, double speedBps, long createdAt, String error) {
-        return makeTransferJson(id, fileName, fileSize, peerId, peerName, direction, status, bytes, speedBps, createdAt, error, null, null);
+        return makeTransferJson(id, fileName, fileSize, peerId, peerName, direction, status, bytes, speedBps, createdAt, error, null, null, null);
     }
 
     private JSObject makeTransferJson(String id, String fileName, long fileSize, String peerId, String peerName,
             String direction, String status, long bytes, double speedBps, long createdAt, String error,
             String savedPath, String localUri) {
+        return makeTransferJson(id, fileName, fileSize, peerId, peerName, direction, status, bytes, speedBps, createdAt, error, savedPath, localUri, null);
+    }
+
+    private JSObject makeTransferJson(String id, String fileName, long fileSize, String peerId, String peerName,
+            String direction, String status, long bytes, double speedBps, long createdAt, String error,
+            String savedPath, String localUri, String sourceUri) {
         JSObject obj = new JSObject();
         obj.put("id", id);
         obj.put("fileName", fileName);
@@ -550,6 +691,7 @@ public class BeamNativePlugin extends Plugin {
         if (error != null) obj.put("error", error);
         if (savedPath != null) obj.put("savedPath", savedPath);
         if (localUri != null) obj.put("localUri", localUri);
+        if (sourceUri != null) obj.put("sourceUri", sourceUri);
         return obj;
     }
 
@@ -802,10 +944,18 @@ public class BeamNativePlugin extends Plugin {
                         outboxOffers.remove(tid);
                         emitProgress(makeTransferJson(item.transferId, item.fileName, item.fileSize,
                                 item.peerId, item.peerName, "send", "failed", 0, 0, item.createdAt,
-                                "Cannot open file stream"));
+                                "Cannot open file stream", null, null, item.uriStr));
                         sendSimpleResponse(out, 404, "text/plain", "Cannot open file");
                         return;
                     }
+                    final boolean[] aborted = { false };
+                    activeAborts.put(tid, () -> {
+                        aborted[0] = true;
+                        try {
+                            sock.close();
+                        } catch (Exception ignored) {
+                        }
+                    });
                     StringBuilder hdr = new StringBuilder();
                     hdr.append("HTTP/1.1 200 OK\r\n");
                     hdr.append("Access-Control-Allow-Origin: *\r\n");
@@ -824,7 +974,7 @@ public class BeamNativePlugin extends Plugin {
                     long lastEmit = 0;
                     long streamStart = System.currentTimeMillis();
                     int n;
-                    while ((n = fileIn.read(buf)) != -1) {
+                    while (!aborted[0] && (n = fileIn.read(buf)) != -1) {
                         out.write(buf, 0, n);
                         sent += n;
                         long now = System.currentTimeMillis();
@@ -832,18 +982,26 @@ public class BeamNativePlugin extends Plugin {
                             lastEmit = now;
                             double elapsed = Math.max(0.1, (now - streamStart) / 1000.0);
                             emitProgress(makeTransferJson(item.transferId, item.fileName, item.fileSize > 0 ? item.fileSize : sent,
-                                    item.peerId, item.peerName, "send", "transferring", sent, sent / elapsed, item.createdAt, null));
+                                    item.peerId, item.peerName, "send", "transferring", sent, sent / elapsed, item.createdAt, null, null, null, item.uriStr));
                         }
                     }
-                    out.flush();
+                    activeAborts.remove(tid);
                     outboxOffers.remove(tid);
+                    if (aborted[0]) {
+                        emitProgress(makeTransferJson(item.transferId, item.fileName, item.fileSize,
+                                item.peerId, item.peerName, "send", "failed", sent, 0, item.createdAt,
+                                "Cancelled by user", null, null, item.uriStr));
+                        return;
+                    }
+                    out.flush();
                     emitProgress(makeTransferJson(item.transferId, item.fileName, item.fileSize > 0 ? item.fileSize : sent,
-                            item.peerId, item.peerName, "send", "completed", sent, 0, item.createdAt, null));
+                            item.peerId, item.peerName, "send", "completed", sent, 0, item.createdAt, null, null, null, item.uriStr));
                     return;
                 } catch (Exception e) {
+                    activeAborts.remove(tid);
                     outboxOffers.remove(tid);
                     emitProgress(makeTransferJson(item.transferId, item.fileName, item.fileSize,
-                            item.peerId, item.peerName, "send", "failed", 0, 0, item.createdAt, e.getMessage()));
+                            item.peerId, item.peerName, "send", "failed", 0, 0, item.createdAt, e.getMessage(), null, null, item.uriStr));
                     return;
                 }
             }
