@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import gsap from "gsap";
 import {
   classifyFileCategory,
   computeHistoryStats,
@@ -258,6 +259,7 @@ export function TransferHistoryPanel({
   const inflightThumbsRef = useRef(new Set<string>());
   const pressTimerRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
 
   const requestThumb = (key: string, filePath: string) => {
     if (inflightThumbsRef.current.has(key)) return;
@@ -309,6 +311,20 @@ export function TransferHistoryPanel({
     const visibleSet = new Set(filtered.map((t) => t.id));
     setSelectedIds((prev) => prev.filter((id) => visibleSet.has(id)));
   }, [filtered]);
+
+  useEffect(() => {
+    if (!gridContainerRef.current || filtered.length === 0) return;
+    const els = gridContainerRef.current.querySelectorAll(".beam-pin-card");
+    if (els.length === 0) return;
+    const anim = gsap.fromTo(
+      els,
+      { y: 14, opacity: 0, scale: 0.96 },
+      { y: 0, opacity: 1, scale: 1, duration: 0.42, stagger: 0.04, ease: "power2.out", clearProps: "transform" }
+    );
+    return () => {
+      anim.kill();
+    };
+  }, [view, layoutMode, filtered.length]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedItems = useMemo(
@@ -890,7 +906,7 @@ export function TransferHistoryPanel({
           )}
         </div>
       ) : (
-        <div className="space-y-5">
+        <div ref={gridContainerRef} className="space-y-5">
           {groups.map((grp) => (
             <div key={grp.key} className="space-y-2.5">
               {groupBy !== "none" && (
@@ -1067,16 +1083,16 @@ export function TransferHistoryPanel({
                           setRevealedId((prev) => (prev === t.id ? null : t.id));
                         }
                       }}
-                      className={`group break-inside-avoid mb-3 relative overflow-hidden rounded-3xl border transition-all duration-300 ease-out cursor-pointer select-none ${
+                      className={`beam-pin-card group break-inside-avoid mb-3 relative overflow-hidden rounded-3xl border backdrop-blur-xl transition-all duration-300 ease-out cursor-pointer select-none ${
                         isSelected
-                          ? "border-orange-500 ring-2 ring-orange-500/40 bg-zinc-100 dark:bg-zinc-900"
+                          ? "border-emerald-500 ring-2 ring-emerald-500/40 bg-zinc-100/90 dark:bg-zinc-900"
                           : isRevealed
-                            ? "border-zinc-400 dark:border-white/30 scale-[1.02] shadow-2xl bg-white dark:bg-zinc-900 z-10"
-                            : "border-zinc-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/80 hover:-translate-y-0.5 hover:shadow-xl"
+                            ? "border-zinc-400 dark:border-white/30 scale-[1.02] shadow-2xl bg-white/95 dark:bg-zinc-900/95 z-10"
+                            : "border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 hover:-translate-y-0.5 hover:shadow-xl"
                       }`}
                     >
                       <div
-                        className={`relative w-full ${getPinAspectClass(t, cat)} overflow-hidden bg-gradient-to-br ${getCategoryBackdrop(cat)} flex items-center justify-center`}
+                        className={`relative w-full ${cat === "image" && (thumbCache[t.savedPath || t.sourcePath || ""] || t.thumbDataUrl) ? "min-h-[120px] max-h-72" : getPinAspectClass(t, cat)} overflow-hidden bg-gradient-to-br ${getCategoryBackdrop(cat)} flex items-center justify-center`}
                       >
                         <DesktopPinVisual item={t} cache={thumbCache} requestThumb={requestThumb} />
 
@@ -1088,7 +1104,7 @@ export function TransferHistoryPanel({
                             <span
                               className={`w-5 h-5 rounded-full flex items-center justify-center border ${
                                 isSelected
-                                  ? "bg-orange-500 border-orange-500 text-white"
+                                  ? "bg-emerald-500 border-emerald-500 text-white"
                                   : "bg-black/40 border-white/50 text-transparent"
                               }`}
                             >
