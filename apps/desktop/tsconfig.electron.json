@@ -7,5 +7,5 @@
     "rootDir": "electron",
     "lib": ["ES2022"]
   },
-  "include": ["electron/**/*.ts"]
+  "include": ["electron/**/*"]
 }
