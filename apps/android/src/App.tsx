@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { BeamLogo } from "./components/BeamLogo";
+import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import {
@@ -139,6 +140,7 @@ export default function App() {
 
   const sigRef = useRef<AndroidSignalingClient | null>(null);
   const fallbackFileRef = useRef<HTMLInputElement | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const lanPeersRef = useRef<LanPeerEvent[]>([]);
   lanPeersRef.current = lanPeers;
   const cloudPeersRef = useRef<PeerDevice[]>([]);
@@ -637,7 +639,7 @@ export default function App() {
           </div>
         </aside>
 
-        <main className="flex-1 overflow-y-auto px-4 pt-4 pb-28 space-y-4">
+        <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-4 pt-4 pb-28 space-y-4">
           {toast && (
             <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 px-4 py-2.5 text-xs font-medium text-center">
               {toast}
@@ -646,6 +648,27 @@ export default function App() {
 
           {tab === "drop" && (
             <div ref={dropStageRef} className="space-y-4">
+              {/* Interactive 3D Wolf Banner */}
+              <div className="beam-stagger-card rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl px-4 py-3.5 flex items-center justify-between gap-3 shadow-sm">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
+                    <Wifi className="w-3 h-3" />
+                    <span>{lanPeers.length > 0 ? "Wi-Fi Fast Ready" : "Beam Radar"}</span>
+                  </div>
+                  <div className="text-sm font-bold tracking-tight truncate">{profile.name}</div>
+                  <div className="text-[11px] text-zinc-500">
+                    Room <code className="font-mono font-semibold text-zinc-800 dark:text-zinc-200">{profile.roomCode}</code> • Tap or scroll
+                  </div>
+                </div>
+                <div className="flex items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/[0.1] via-zinc-950/10 to-sky-500/[0.08] dark:from-emerald-500/[0.12] dark:via-zinc-950/50 dark:to-sky-500/[0.08] border border-emerald-500/20 p-1 shrink-0">
+                  <BeamMascot3D
+                    dark={dark}
+                    activeStreams={activeTransfers.length}
+                    scrollContainerRef={mainScrollRef}
+                    className="w-24 h-24 sm:w-28 sm:h-28"
+                  />
+                </div>
+              </div>
               {queuedSharedFiles.length > 0 && (
                 <div className="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
