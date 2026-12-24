@@ -29,10 +29,12 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import android.os.ParcelFileDescriptor;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
@@ -69,7 +71,24 @@ public class BeamNativePlugin extends Plugin {
     private final String lanToken = UUID.randomUUID().toString().replace("-", "").substring(0, 20);
     private final Map<String, JSObject> lanPeers = new ConcurrentHashMap<>();
     private final Map<String, OutboxItem> outboxOffers = new ConcurrentHashMap<>();
+    private final Map<String, CastMediaEntry> castMediaMap = new ConcurrentHashMap<>();
     private final Map<String, Runnable> activeAborts = new ConcurrentHashMap<>();
+
+    private static final class CastMediaEntry {
+        final String id;
+        final String uriStr;
+        final String title;
+        final long size;
+        final String mimeType;
+
+        CastMediaEntry(String id, String uriStr, String title, long size, String mimeType) {
+            this.id = id;
+            this.uriStr = uriStr;
+            this.title = title;
+            this.size = size;
+            this.mimeType = mimeType;
+        }
+    }
 
     private static final class OutboxItem {
         final String transferId;
@@ -264,6 +283,105 @@ public class BeamNativePlugin extends Plugin {
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivityForResult(call, intent, "handlePickFilesResult");
+    }
+
+    @PluginMethod
+    public void pickCastMedia(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "video/*", "image/*" });
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickCastMediaResult");
+    }
+
+    @ActivityCallback
+    private void handlePickCastMediaResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSArray items = new JSArray();
+        Intent data = result.getData();
+        String baseUrl = getLanUrl();
+        if (result.getResultCode() == Activity.RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) items.put(registerCastUriInternal(uri, baseUrl));
+                }
+            } else if (data.getData() != null) {
+                items.put(registerCastUriInternal(data.getData(), baseUrl));
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("items", items);
+        call.resolve(res);
+    }
+
+    private JSObject registerCastUriInternal(Uri uri, String baseUrl) {
+        JSObject info = inspectUri(uri);
+        String id = UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+        String title = info.optString("name", "Media");
+        long size = info.optLong("size", 0L);
+        String mime = info.optString("mimeType", "application/octet-stream");
+        String lowerName = title.toLowerCase(Locale.US);
+        String kind = (mime.startsWith("image/") || lowerName.matches(".*\\.(jpg|jpeg|png|webp|gif|heic)$"))
+                ? "image"
+                : "video";
+        castMediaMap.put(id, new CastMediaEntry(id, uri.toString(), title, size, mime));
+        JSObject out = new JSObject();
+        out.put("id", id);
+        out.put("title", title);
+        out.put("size", size);
+        out.put("mimeType", mime);
+        out.put("kind", kind);
+        out.put("uri", uri.toString());
+        out.put("mediaUrl", baseUrl + "/beam-cinema/local-stream/" + id + "?token=" + lanToken);
+        return out;
+    }
+
+    @PluginMethod
+    public void registerCastUris(PluginCall call) {
+        JSArray uris = call.getArray("uris");
+        JSArray items = new JSArray();
+        String baseUrl = getLanUrl();
+        if (uris != null) {
+            for (int i = 0; i < uris.length(); i++) {
+                try {
+                    String u = uris.getString(i);
+                    if (u != null && !u.isEmpty()) {
+                        items.put(registerCastUriInternal(Uri.parse(u), baseUrl));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("items", items);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void openRemoteMediaStream(PluginCall call) {
+        String url = call.getString("url", "");
+        String title = call.getString("title", "Beam Cinema");
+        String mime = call.getString("mimeType", "video/*");
+        if (url == null || url.isEmpty()) {
+            call.resolve(new JSObject().put("ok", false));
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(url), mime != null && !mime.isEmpty() ? mime : "video/*");
+            intent.putExtra("title", title);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(intent, "Open stream in player");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+            call.resolve(new JSObject().put("ok", true));
+        } catch (Exception e) {
+            call.resolve(new JSObject().put("ok", false).put("error", e.getMessage()));
+        }
     }
 
     @ActivityCallback
@@ -930,6 +1048,120 @@ public class BeamNativePlugin extends Plugin {
                 return;
             }
 
+            if (("GET".equals(method) || "HEAD".equals(method)) && pathOnly.startsWith("/beam-cinema/local-stream/")) {
+                String token = headers.getOrDefault("x-beam-token", "");
+                if (!lanToken.equals(token) && !fullPath.contains("token=" + lanToken)) {
+                    sendSimpleResponse(out, 403, "text/plain", "Unauthorized");
+                    return;
+                }
+                String cid = pathOnly.substring("/beam-cinema/local-stream/".length());
+                CastMediaEntry entry = castMediaMap.get(cid);
+                if (entry == null) {
+                    sendSimpleResponse(out, 404, "text/plain", "Stream not found");
+                    return;
+                }
+                Uri uri = Uri.parse(entry.uriStr);
+                ContentResolver cr = getContext().getContentResolver();
+                long totalSize = entry.size;
+                if (totalSize <= 0) {
+                    try (ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r")) {
+                        if (pfd != null) totalSize = pfd.getStatSize();
+                    } catch (Exception ignored) {
+                    }
+                }
+                String mime = entry.mimeType != null ? entry.mimeType : "application/octet-stream";
+                String rangeHdr = headers.get("range");
+                long start = 0;
+                long end = totalSize > 0 ? totalSize - 1 : -1;
+                boolean isPartial = false;
+                if (rangeHdr != null && rangeHdr.toLowerCase(Locale.US).startsWith("bytes=") && totalSize > 0) {
+                    String spec = rangeHdr.substring(6).trim();
+                    int dash = spec.indexOf('-');
+                    if (dash >= 0) {
+                        String sPart = spec.substring(0, dash).trim();
+                        String ePart = spec.substring(dash + 1).trim();
+                        try {
+                            if (sPart.isEmpty() && !ePart.isEmpty()) {
+                                long suffix = Long.parseLong(ePart);
+                                start = Math.max(0, totalSize - suffix);
+                            } else {
+                                if (!sPart.isEmpty()) start = Long.parseLong(sPart);
+                                if (!ePart.isEmpty()) end = Math.min(totalSize - 1, Long.parseLong(ePart));
+                            }
+                            if (start <= end && start < totalSize) {
+                                isPartial = true;
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+
+                StringBuilder hdr = new StringBuilder();
+                hdr.append(isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+                hdr.append("Access-Control-Allow-Origin: *\r\n");
+                hdr.append("Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, Content-Type\r\n");
+                hdr.append("Accept-Ranges: bytes\r\n");
+                hdr.append("Content-Type: ").append(mime).append("\r\n");
+                if (totalSize > 0) {
+                    long len = end - start + 1;
+                    if (isPartial) {
+                        hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalSize).append("\r\n");
+                    }
+                    hdr.append("Content-Length: ").append(len).append("\r\n");
+                }
+                hdr.append("Connection: close\r\n\r\n");
+                out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+                if ("HEAD".equals(method)) {
+                    out.flush();
+                    return;
+                }
+
+                long bytesToSend = totalSize > 0 ? (end - start + 1) : Long.MAX_VALUE;
+                try (ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "r")) {
+                    if (pfd != null) {
+                        try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
+                            if (start > 0) fis.getChannel().position(start);
+                            byte[] buf = new byte[BUFFER_SIZE];
+                            long left = bytesToSend;
+                            while (left > 0) {
+                                int toRead = (int) Math.min(buf.length, left);
+                                int n = fis.read(buf, 0, toRead);
+                                if (n == -1) break;
+                                out.write(buf, 0, n);
+                                left -= n;
+                            }
+                            out.flush();
+                            return;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+
+                try (InputStream fallbackIn = cr.openInputStream(uri)) {
+                    if (fallbackIn != null) {
+                        if (start > 0) {
+                            long toSkip = start;
+                            while (toSkip > 0) {
+                                long skipped = fallbackIn.skip(toSkip);
+                                if (skipped <= 0) break;
+                                toSkip -= skipped;
+                            }
+                        }
+                        byte[] buf = new byte[BUFFER_SIZE];
+                        long left = bytesToSend;
+                        while (left > 0) {
+                            int toRead = (int) Math.min(buf.length, left);
+                            int n = fallbackIn.read(buf, 0, toRead);
+                            if (n == -1) break;
+                            out.write(buf, 0, n);
+                            left -= n;
+                        }
+                        out.flush();
+                    }
+                }
+                return;
+            }
+
             if ("GET".equals(method) && pathOnly.startsWith("/beam-file/")) {
                 String token = headers.getOrDefault("x-beam-token", "");
                 if (!lanToken.equals(token) && !fullPath.contains("token=" + lanToken)) {
@@ -1063,8 +1295,9 @@ public class BeamNativePlugin extends Plugin {
         String msg = status == 200 ? "OK" : status == 204 ? "No Content" : status == 403 ? "Forbidden" : "Not Found";
         String hdr = "HTTP/1.1 " + status + " " + msg + "\r\n"
                 + "Access-Control-Allow-Origin: *\r\n"
-                + "Access-Control-Allow-Headers: X-Beam-Token, X-Beam-File-Name, X-Beam-File-Size, X-Beam-Sender-Name, X-Beam-Paired, Content-Type\r\n"
-                + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                + "Access-Control-Allow-Headers: Range, X-Beam-Token, X-Beam-File-Name, X-Beam-File-Size, X-Beam-Sender-Name, X-Beam-Paired, Content-Type\r\n"
+                + "Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, Content-Type\r\n"
+                + "Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n"
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + bytes.length + "\r\n"
                 + "Connection: close\r\n\r\n";
