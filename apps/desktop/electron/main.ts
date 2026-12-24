@@ -46,6 +46,281 @@ const hostedFiles = new Map<string, { filePath: string; fileName: string; fileSi
 const pendingPrompts = new Map<string, (accepted: boolean) => void>();
 const activePullIds = new Set<string>();
 const activeTransfers = new Map<string, () => void>();
+const cinemaFileMap = new Map<string, string>();
+const cinemaSubMap = new Map<string, string>();
+const cinemaThumbCache = new Map<string, Buffer>();
+let cinemaFolders: string[] | null = null;
+
+interface CastMediaEntry {
+  title: string;
+  mediaUrl: string;
+  kind: "video" | "image";
+}
+
+interface CinemaCastState {
+  active: boolean;
+  sessionId: string;
+  fromName: string;
+  mode: "video" | "slideshow";
+  title: string;
+  items: CastMediaEntry[];
+  index: number;
+  playing: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  fullscreen: boolean;
+  updatedAt: number;
+}
+
+let currentCastSession: CinemaCastState = {
+  active: false,
+  sessionId: "",
+  fromName: "",
+  mode: "video",
+  title: "",
+  items: [],
+  index: 0,
+  playing: false,
+  currentTime: 0,
+  duration: 0,
+  volume: 1,
+  muted: false,
+  fullscreen: false,
+  updatedAt: 0,
+};
+
+const CINEMA_VIDEO_EXTS = new Set([".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi"]);
+const CINEMA_IMAGE_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
+const CINEMA_AUDIO_EXTS = new Set([".mp3", ".m4a", ".flac", ".wav", ".ogg", ".aac"]);
+const CINEMA_SUB_EXTS = new Set([".vtt", ".srt"]);
+
+function getCinemaConfigPath(): string {
+  return path.join(app.getPath("userData"), "beam-cinema-folders.json");
+}
+
+function loadCinemaFolders(): string[] {
+  if (cinemaFolders) return cinemaFolders;
+  try {
+    const raw = fs.readFileSync(getCinemaConfigPath(), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      const cleaned = Array.from(
+        new Set(
+          parsed
+            .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+            .map((p) => path.resolve(p))
+            .filter((p) => fs.existsSync(p) && fs.statSync(p).isDirectory())
+        )
+      );
+      cinemaFolders = cleaned;
+      return cinemaFolders;
+    }
+  } catch {}
+  const defaults = [app.getPath("videos"), getBeamDownloadsDir()]
+    .map((p) => path.resolve(p))
+    .filter((p, i, arr) => arr.indexOf(p) === i && fs.existsSync(p) && fs.statSync(p).isDirectory());
+  cinemaFolders = defaults;
+  return cinemaFolders;
+}
+
+function saveCinemaFolders(folders: string[]): string[] {
+  const cleaned = Array.from(
+    new Set(
+      folders
+        .map((p) => path.resolve(p))
+        .filter((p) => fs.existsSync(p) && fs.statSync(p).isDirectory())
+    )
+  );
+  cinemaFolders = cleaned;
+  try {
+    fs.writeFileSync(getCinemaConfigPath(), JSON.stringify(cleaned, null, 2), "utf8");
+  } catch {}
+  return cleaned;
+}
+
+function stableCinemaId(filePath: string): string {
+  return crypto.createHash("sha1").update(filePath).digest("hex").slice(0, 18);
+}
+
+function getCinemaMimeType(fileName: string): string {
+  const ext = path.extname(fileName).toLowerCase();
+  switch (ext) {
+    case ".mp4":
+    case ".m4v":
+      return "video/mp4";
+    case ".mkv":
+      return "video/x-matroska";
+    case ".webm":
+      return "video/webm";
+    case ".mov":
+      return "video/quicktime";
+    case ".avi":
+      return "video/x-msvideo";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".m4a":
+    case ".aac":
+      return "audio/mp4";
+    case ".flac":
+      return "audio/flac";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".png":
+      return "image/png";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+function convertSrtToVtt(srt: string): string {
+  const clean = srt.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const withDots = clean.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+  return `WEBVTT\n\n${withDots}\n`;
+}
+
+function scanCinemaMedia() {
+  const folders = loadCinemaFolders();
+  cinemaFileMap.clear();
+  cinemaSubMap.clear();
+
+  const items: {
+    id: string;
+    name: string;
+    folderName: string;
+    relPath: string;
+    ext: string;
+    kind: "video" | "image" | "audio";
+    mimeType: string;
+    size: number;
+    mtimeMs: number;
+    filePath: string;
+    streamPath: string;
+    thumbPath: string;
+    subtitles: { id: string; label: string; lang: string; subPath: string }[];
+  }[] = [];
+
+  const visitDir = (rootDir: string, currentDir: string, depth: number) => {
+    if (depth > 3 || items.length >= 450) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    const dirSubs: { id: string; name: string; stem: string; subPath: string }[] = [];
+    for (const ent of entries) {
+      if (!ent.isFile() || ent.name.startsWith(".")) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      if (!CINEMA_SUB_EXTS.has(ext)) continue;
+      const fullSub = path.join(currentDir, ent.name);
+      const subId = stableCinemaId(fullSub);
+      cinemaSubMap.set(subId, fullSub);
+      const stem = path.basename(ent.name, ext).toLowerCase();
+      dirSubs.push({
+        id: subId,
+        name: ent.name,
+        stem,
+        subPath: `/beam-cinema/sub/${subId}`,
+      });
+    }
+
+    for (const ent of entries) {
+      if (items.length >= 450) break;
+      if (ent.name.startsWith(".") || ent.name === "node_modules") continue;
+      const fullPath = path.join(currentDir, ent.name);
+      if (ent.isDirectory()) {
+        visitDir(rootDir, fullPath, depth + 1);
+        continue;
+      }
+      if (!ent.isFile()) continue;
+      const ext = path.extname(ent.name).toLowerCase();
+      const kind: "video" | "image" | "audio" | null = CINEMA_VIDEO_EXTS.has(ext)
+        ? "video"
+        : CINEMA_IMAGE_EXTS.has(ext)
+          ? "image"
+          : CINEMA_AUDIO_EXTS.has(ext)
+            ? "audio"
+            : null;
+      if (!kind) continue;
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+
+      const id = stableCinemaId(fullPath);
+      cinemaFileMap.set(id, fullPath);
+      const stem = path.basename(ent.name, ext).toLowerCase();
+      const matchedSubs =
+        kind === "video"
+          ? dirSubs
+              .filter((s) => s.stem === stem || s.stem.startsWith(`${stem}.`) || dirSubs.length <= 4)
+              .map((s) => ({
+                id: s.id,
+                label: s.name,
+                lang: s.stem.includes(".hi") || s.stem.includes("hindi") ? "hi" : "en",
+                subPath: s.subPath,
+              }))
+          : [];
+
+      items.push({
+        id,
+        name: ent.name,
+        folderName: path.basename(rootDir) || rootDir,
+        relPath: path.relative(rootDir, fullPath) || ent.name,
+        ext: ext.replace(".", "").toUpperCase(),
+        kind,
+        mimeType: getCinemaMimeType(ent.name),
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        filePath: fullPath,
+        streamPath: `/beam-cinema/stream/${id}`,
+        thumbPath: `/beam-cinema/thumb/${id}`,
+        subtitles: matchedSubs,
+      });
+    }
+  };
+
+  for (const dir of folders) {
+    visitDir(dir, dir, 0);
+  }
+
+  items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return { folders, items };
+}
+
+function readJsonBody(req: http.IncomingMessage, maxBytes = 256 * 1024): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (c: Buffer) => {
+      total += c.length;
+      if (total <= maxBytes) chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+      } catch {
+        resolve(null);
+      }
+    });
+    req.on("error", () => resolve(null));
+  });
+}
 const lanPeers = new Map<
   string,
   {
@@ -307,8 +582,9 @@ function askIncomingConfirmation(transferId: string, fromName: string, fileName:
 function startLanHttpServer() {
   const server = http.createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Headers", "X-Beam-Token, X-Beam-File-Name, X-Beam-File-Size, X-Beam-Sender-Name, X-Beam-Paired, Content-Type");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Range, X-Beam-Token, X-Beam-File-Name, X-Beam-File-Size, X-Beam-Sender-Name, X-Beam-Paired, Content-Type");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Type");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -369,6 +645,279 @@ function startLanHttpServer() {
       }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(buildGuestDropHtml(lanToken, myIdentity.name));
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/beam-cinema/list") {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
+      const lib = scanCinemaMedia();
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          deviceName: myIdentity.name,
+          folders: lib.folders.map((f) => ({ path: f, name: path.basename(f) || f })),
+          items: lib.items.map(({ filePath: _omit, ...publicItem }) => publicItem),
+        })
+      );
+      return;
+    }
+
+    if ((req.method === "GET" || req.method === "HEAD") && parsed.pathname.startsWith("/beam-cinema/stream/")) {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
+      const id = parsed.pathname.replace("/beam-cinema/stream/", "");
+      if (cinemaFileMap.size === 0) scanCinemaMedia();
+      const filePath = cinemaFileMap.get(id);
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Media not found");
+        return;
+      }
+
+      const stat = fs.statSync(filePath);
+      const totalSize = stat.size;
+      const mimeType = getCinemaMimeType(filePath);
+      const rangeHeader = req.headers.range;
+
+      if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+        const match = rangeHeader.replace(/^bytes=/i, "").trim().match(/^(\d*)-(\d*)$/);
+        if (!match) {
+          res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+        let start = match[1] ? Number(match[1]) : 0;
+        let end = match[2] ? Number(match[2]) : totalSize - 1;
+        if (!match[1] && match[2]) {
+          start = Math.max(0, totalSize - Number(match[2]));
+          end = totalSize - 1;
+        }
+        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+          res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+        end = Math.min(end, totalSize - 1);
+        const chunkLen = end - start + 1;
+        res.writeHead(206, {
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+          "Accept-Ranges": "bytes",
+          "Content-Length": String(chunkLen),
+          "Content-Type": mimeType,
+          "Cache-Control": "no-store",
+        });
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 256 * 1024 });
+        res.on("close", () => {
+          try { stream.destroy(); } catch {}
+        });
+        stream.pipe(res);
+        return;
+      }
+
+      res.writeHead(200, {
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(totalSize),
+        "Content-Type": mimeType,
+        "Cache-Control": "no-store",
+      });
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(filePath, { highWaterMark: 256 * 1024 });
+      res.on("close", () => {
+        try { stream.destroy(); } catch {}
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname.startsWith("/beam-cinema/thumb/")) {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const id = parsed.pathname.replace("/beam-cinema/thumb/", "");
+      if (cinemaFileMap.size === 0) scanCinemaMedia();
+      const filePath = cinemaFileMap.get(id);
+      if (!filePath || !fs.existsSync(filePath)) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const cached = cinemaThumbCache.get(id);
+      if (cached) {
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=3600" });
+        res.end(cached);
+        return;
+      }
+      let outBuf: Buffer | null = null;
+      try {
+        const thumb = await nativeImage.createThumbnailFromPath(filePath, { width: 420, height: 420 });
+        if (!thumb.isEmpty()) outBuf = thumb.toJPEG(84);
+      } catch {}
+      if (!outBuf && /\.(png|jpe?g|webp|gif|bmp)$/i.test(filePath)) {
+        try {
+          const img = nativeImage.createFromPath(filePath);
+          if (!img.isEmpty()) outBuf = img.resize({ width: 420 }).toJPEG(84);
+        } catch {}
+      }
+      if (!outBuf) {
+        res.writeHead(404);
+        res.end("No preview");
+        return;
+      }
+      if (cinemaThumbCache.size > 140) {
+        const firstKey = cinemaThumbCache.keys().next().value;
+        if (firstKey) cinemaThumbCache.delete(firstKey);
+      }
+      cinemaThumbCache.set(id, outBuf);
+      res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=3600" });
+      res.end(outBuf);
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname.startsWith("/beam-cinema/sub/")) {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const subId = parsed.pathname.replace("/beam-cinema/sub/", "");
+      if (cinemaSubMap.size === 0) scanCinemaMedia();
+      const subPath = cinemaSubMap.get(subId);
+      if (!subPath || !fs.existsSync(subPath)) {
+        res.writeHead(404);
+        res.end("Subtitle not found");
+        return;
+      }
+      try {
+        const raw = fs.readFileSync(subPath, "utf8");
+        const vtt = subPath.toLowerCase().endsWith(".srt") ? convertSrtToVtt(raw) : raw;
+        res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8" });
+        res.end(vtt);
+      } catch {
+        res.writeHead(500);
+        res.end("Subtitle error");
+      }
+      return;
+    }
+
+    if (req.method === "POST" && parsed.pathname === "/beam-cinema/cast") {
+      const body = await readJsonBody(req, 512 * 1024);
+      const token = String(body?.token || req.headers["x-beam-token"] || "");
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Forbidden" }));
+        return;
+      }
+      const rawItems = Array.isArray(body?.items) ? (body?.items as CastMediaEntry[]) : [];
+      if (rawItems.length === 0) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "No media items" }));
+        return;
+      }
+      const mode = body?.mode === "slideshow" ? "slideshow" : "video";
+      currentCastSession = {
+        active: true,
+        sessionId: crypto.randomUUID(),
+        fromName: String(body?.fromName || "Phone"),
+        mode,
+        title: String(body?.title || rawItems[0].title || "Cast Stream"),
+        items: rawItems,
+        index: 0,
+        playing: true,
+        currentTime: 0,
+        duration: 0,
+        volume: currentCastSession.volume ?? 1,
+        muted: false,
+        fullscreen: Boolean(body?.fullscreen),
+        updatedAt: Date.now(),
+      };
+      showMainWindow();
+      if (currentCastSession.fullscreen) {
+        mainWindow?.setFullScreen(true);
+      }
+      mainWindow?.webContents.send("desktop:cinema-cast-session", currentCastSession);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: currentCastSession }));
+      return;
+    }
+
+    if (req.method === "POST" && parsed.pathname === "/beam-cinema/cast-control") {
+      const body = await readJsonBody(req);
+      const token = String(body?.token || req.headers["x-beam-token"] || "");
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      const action = String(body?.action || "");
+      const value = typeof body?.value === "number" ? body.value : undefined;
+      if (action === "stop") {
+        currentCastSession = { ...currentCastSession, active: false, playing: false, updatedAt: Date.now() };
+        if (mainWindow?.isFullScreen()) mainWindow.setFullScreen(false);
+      } else if (action === "fullscreen") {
+        const nextFs = value !== undefined ? Boolean(value) : !currentCastSession.fullscreen;
+        currentCastSession.fullscreen = nextFs;
+        mainWindow?.setFullScreen(nextFs);
+      } else if (action === "play") {
+        currentCastSession.playing = true;
+      } else if (action === "pause") {
+        currentCastSession.playing = false;
+      } else if (action === "toggle") {
+        currentCastSession.playing = !currentCastSession.playing;
+      } else if (action === "mute") {
+        currentCastSession.muted = value !== undefined ? Boolean(value) : !currentCastSession.muted;
+      } else if (action === "volume" && value !== undefined) {
+        currentCastSession.volume = Math.max(0, Math.min(1, value));
+      } else if (action === "next" && currentCastSession.items.length > 0) {
+        currentCastSession.index = (currentCastSession.index + 1) % currentCastSession.items.length;
+        currentCastSession.title = currentCastSession.items[currentCastSession.index]?.title || currentCastSession.title;
+      } else if (action === "prev" && currentCastSession.items.length > 0) {
+        currentCastSession.index =
+          (currentCastSession.index - 1 + currentCastSession.items.length) % currentCastSession.items.length;
+        currentCastSession.title = currentCastSession.items[currentCastSession.index]?.title || currentCastSession.title;
+      } else if (action === "goto" && value !== undefined && currentCastSession.items.length > 0) {
+        const idx = Math.max(0, Math.min(currentCastSession.items.length - 1, Math.floor(value)));
+        currentCastSession.index = idx;
+        currentCastSession.title = currentCastSession.items[idx]?.title || currentCastSession.title;
+      } else if (action === "seek" && value !== undefined) {
+        currentCastSession.currentTime = Math.max(0, value);
+      }
+      currentCastSession.updatedAt = Date.now();
+      mainWindow?.webContents.send("desktop:cinema-cast-command", { action, value, state: currentCastSession });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: currentCastSession }));
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/beam-cinema/cast-state") {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: currentCastSession }));
       return;
     }
 
@@ -1154,6 +1703,47 @@ app.whenReady().then(() => {
   ipcMain.on("desktop:hide", (event) => {
     if (!isKnownSender(event)) return;
     mainWindow?.hide();
+  });
+
+  ipcMain.handle("desktop:cinema-get-library", (event) => {
+    if (!isKnownSender(event)) return null;
+    return scanCinemaMedia();
+  });
+
+  ipcMain.handle("desktop:cinema-add-folder", async (event) => {
+    if (!isKnownSender(event) || !mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: "Select Movies / Media Folder for Beam Cinema",
+      properties: ["openDirectory"],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const current = loadCinemaFolders();
+    saveCinemaFolders([...current, ...res.filePaths]);
+    return scanCinemaMedia();
+  });
+
+  ipcMain.handle("desktop:cinema-remove-folder", (event, folderPath: string) => {
+    if (!isKnownSender(event) || typeof folderPath !== "string") return null;
+    const resolved = path.resolve(folderPath);
+    const next = loadCinemaFolders().filter((f) => path.resolve(f) !== resolved);
+    saveCinemaFolders(next);
+    return scanCinemaMedia();
+  });
+
+  ipcMain.handle("desktop:cinema-get-cast-state", (event) => {
+    if (!isKnownSender(event)) return null;
+    return currentCastSession;
+  });
+
+  ipcMain.on("desktop:cinema-update-cast-state", (event, patch: Partial<CinemaCastState>) => {
+    if (!isKnownSender(event) || !patch) return;
+    if (typeof patch.active === "boolean" && !patch.active && mainWindow?.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    }
+    if (typeof patch.fullscreen === "boolean" && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setFullScreen(patch.fullscreen);
+    }
+    currentCastSession = { ...currentCastSession, ...patch, updatedAt: Date.now() };
   });
 });
 
