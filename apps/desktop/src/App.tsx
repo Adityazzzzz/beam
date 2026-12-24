@@ -25,6 +25,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  Clapperboard,
   Copy,
   FolderOpen,
   Globe,
@@ -47,10 +48,11 @@ import {
 } from "lucide-react";
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
+import { CinemaPanel } from "./components/CinemaPanel";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
-import type { DesktopIncomingPrompt, LanPeerBeacon } from "./types";
+import type { CinemaCastState, DesktopIncomingPrompt, LanPeerBeacon } from "./types";
 
-type HubTab = "drop" | "transfers";
+type HubTab = "drop" | "transfers" | "cinema";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -136,6 +138,7 @@ export default function App() {
   const [nameDraft, setNameDraft] = useState(profile.name);
   const [dragPeerId, setDragPeerId] = useState<string | null>(null);
   const [copiedRoom, setCopiedRoom] = useState(false);
+  const [castSession, setCastSession] = useState<CinemaCastState | null>(null);
 
   const signalingRef = useRef<BeamSignalingClient | null>(null);
   const dropStageRef = useRef<HTMLDivElement | null>(null);
@@ -209,11 +212,19 @@ export default function App() {
         prev.some((p) => p.transferId === prompt.transferId) ? prev : [prompt, ...prev]
       );
     });
+    const offCast = window.beamDesktop?.onCinemaCastSession((session) => {
+      setCastSession(session.active ? session : null);
+      if (session.active) setTab("cinema");
+    });
+    void window.beamDesktop?.cinemaGetCastState().then((s) => {
+      if (s?.active) setCastSession(s);
+    });
 
     return () => {
       offLanPeers?.();
       offProgress?.();
       offPrompt?.();
+      offCast?.();
       sig.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -547,6 +558,7 @@ export default function App() {
           {[
             { id: "drop" as HubTab, label: "Drop", badge: mergedPeers.length, Icon: Radio },
             { id: "transfers" as HubTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
+            { id: "cinema" as HubTab, label: "Stream", badge: castSession?.active ? 1 : 0, Icon: Clapperboard },
           ].map(({ id, label, badge, Icon }) => {
             const active = tab === id;
             return (
@@ -907,6 +919,15 @@ export default function App() {
             loadThumbnail={(filePath) =>
               window.beamDesktop?.getThumbnail(filePath) ?? Promise.resolve(null)
             }
+          />
+        )}
+
+        {tab === "cinema" && (
+          <CinemaPanel
+            lanUrl={lanInfo?.lanUrl || ""}
+            lanToken={lanInfo?.lanToken || ""}
+            castSession={castSession}
+            onCastStateChange={setCastSession}
           />
         )}
       </main>
