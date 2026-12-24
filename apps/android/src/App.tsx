@@ -7,6 +7,7 @@ import gsap from "gsap";
 import {
   Activity,
   ArrowUpRight,
+  Clapperboard,
   FileText,
   Film,
   Globe,
@@ -28,6 +29,7 @@ import {
 import { BeamLogo } from "./components/BeamLogo";
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
+import { CinemaPanel } from "./components/CinemaPanel";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import {
   AndroidSignalingClient,
@@ -69,7 +71,7 @@ import {
   type TrashPurgeDays,
 } from "./lib/transferHistory";
 
-type TabId = "drop" | "activity";
+type TabId = "drop" | "activity" | "cinema";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -540,6 +542,7 @@ export default function App() {
   const navItems: { id: TabId; label: string; badge?: number; Icon: typeof Radio }[] = [
     { id: "drop", label: "Drop", badge: mergedPeers.length || undefined, Icon: Radio },
     { id: "activity", label: "Transfers", badge: activeTransfers.length || undefined, Icon: Activity },
+    { id: "cinema", label: "Stream", Icon: Clapperboard },
   ];
 
   return (
@@ -883,6 +886,10 @@ export default function App() {
               loadThumbnail={(uri) => getNativeMediaThumbnail(uri)}
               onExport={handleExportHistory}
             />
+          )}
+
+          {tab === "cinema" && (
+            <CinemaPanel profileName={profile.name} peers={mergedPeers} transfers={transfers} />
           )}
         </main>
       </div>
