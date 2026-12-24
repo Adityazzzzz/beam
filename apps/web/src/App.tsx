@@ -23,6 +23,7 @@ import {
 import {
   Activity,
   ArrowUpRight,
+  Clapperboard,
   Globe,
   Laptop,
   Moon,
@@ -38,10 +39,11 @@ import {
 import { BeamLogo } from "./components/BeamLogo";
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
+import { CinemaPanel } from "./components/CinemaPanel";
 import { QrDropModal } from "./components/QrDropModal";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 
-type WebTab = "drop" | "transfers";
+type WebTab = "drop" | "transfers" | "cinema";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -596,6 +598,7 @@ export default function App() {
             {[
               { id: "drop" as WebTab, label: "Drop", badge: peers.length, Icon: Radio },
               { id: "transfers" as WebTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
+              { id: "cinema" as WebTab, label: "Stream", badge: 0, Icon: Clapperboard },
             ].map(({ id, label, badge, Icon }) => {
               const active = tab === id;
               return (
@@ -827,6 +830,8 @@ export default function App() {
             canRetryTransfer={canRetryTransfer}
           />
         )}
+
+        {tab === "cinema" && <CinemaPanel peers={peers} />}
       </main>
 
       {showQr && <QrDropModal roomCode={profile.roomCode} onClose={() => setShowQr(false)} />}
