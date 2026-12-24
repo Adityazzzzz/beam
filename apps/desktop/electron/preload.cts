@@ -89,6 +89,25 @@ contextBridge.exposeInMainWorld("beamDesktop", {
   resolveIncomingPrompt: (transferId: string, accept: boolean) =>
     ipcRenderer.send("desktop:resolve-prompt", { transferId, accept }),
 
+  cinemaGetLibrary: () => ipcRenderer.invoke("desktop:cinema-get-library"),
+  cinemaAddFolder: () => ipcRenderer.invoke("desktop:cinema-add-folder"),
+  cinemaRemoveFolder: (folderPath: string) =>
+    ipcRenderer.invoke("desktop:cinema-remove-folder", folderPath),
+  cinemaGetCastState: () => ipcRenderer.invoke("desktop:cinema-get-cast-state"),
+  cinemaUpdateCastState: (patch: Record<string, unknown>) =>
+    ipcRenderer.send("desktop:cinema-update-cast-state", patch),
+
+  onCinemaCastSession: (cb: (session: unknown) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, s: unknown) => cb(s);
+    ipcRenderer.on("desktop:cinema-cast-session", h);
+    return () => ipcRenderer.removeListener("desktop:cinema-cast-session", h);
+  },
+  onCinemaCastCommand: (cb: (cmd: unknown) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, c: unknown) => cb(c);
+    ipcRenderer.on("desktop:cinema-cast-command", h);
+    return () => ipcRenderer.removeListener("desktop:cinema-cast-command", h);
+  },
+
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => {
     const h = (_e: Electron.IpcRendererEvent, peers: LanPeerBeacon[]) => cb(peers);
     ipcRenderer.on("desktop:lan-peers", h);
