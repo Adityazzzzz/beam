@@ -34,6 +34,57 @@ export interface DesktopIncomingPrompt {
   paired: boolean;
 }
 
+export interface CinemaSubtitleTrack {
+  id: string;
+  label: string;
+  lang: string;
+  subPath: string;
+}
+
+export interface CinemaMediaItem {
+  id: string;
+  name: string;
+  folderName: string;
+  relPath: string;
+  ext: string;
+  kind: "video" | "image" | "audio";
+  mimeType: string;
+  size: number;
+  mtimeMs: number;
+  filePath?: string;
+  streamPath: string;
+  thumbPath: string;
+  subtitles: CinemaSubtitleTrack[];
+}
+
+export interface CinemaLibraryPayload {
+  folders: string[];
+  items: CinemaMediaItem[];
+}
+
+export interface CinemaCastMediaEntry {
+  title: string;
+  mediaUrl: string;
+  kind: "video" | "image";
+}
+
+export interface CinemaCastState {
+  active: boolean;
+  sessionId: string;
+  fromName: string;
+  mode: "video" | "slideshow";
+  title: string;
+  items: CinemaCastMediaEntry[];
+  index: number;
+  playing: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  fullscreen: boolean;
+  updatedAt: number;
+}
+
 export interface BeamDesktopAPI {
   getLanInfo: () => Promise<{ lanUrl: string; lanToken: string; downloadsDir: string }>;
   updateIdentity: (identity: {
@@ -68,6 +119,15 @@ export interface BeamDesktopAPI {
   minimizeWindow: () => void;
   hideWindow: () => void;
   resolveIncomingPrompt: (transferId: string, accept: boolean) => void;
+  cinemaGetLibrary: () => Promise<CinemaLibraryPayload | null>;
+  cinemaAddFolder: () => Promise<CinemaLibraryPayload | null>;
+  cinemaRemoveFolder: (folderPath: string) => Promise<CinemaLibraryPayload | null>;
+  cinemaGetCastState: () => Promise<CinemaCastState | null>;
+  cinemaUpdateCastState: (patch: Partial<CinemaCastState>) => void;
+  onCinemaCastSession: (cb: (session: CinemaCastState) => void) => () => void;
+  onCinemaCastCommand: (
+    cb: (cmd: { action: string; value?: number; state: CinemaCastState }) => void
+  ) => () => void;
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => () => void;
   onTransferProgress: (cb: (item: DesktopTransferEvent) => void) => () => void;
   onIncomingPrompt: (cb: (prompt: DesktopIncomingPrompt) => void) => () => void;
