@@ -13,6 +13,16 @@ export interface NativeShareBundle {
   files?: NativeSharedFile[];
 }
 
+export interface NativeCastMediaItem {
+  id: string;
+  title: string;
+  size: number;
+  mimeType: string;
+  kind: "video" | "image";
+  uri: string;
+  mediaUrl: string;
+}
+
 export interface LanPeerEvent {
   deviceId: string;
   name: string;
@@ -40,6 +50,9 @@ interface BeamNativePluginInterface {
   }): Promise<void>;
   consumePendingShare(): Promise<{ share?: NativeShareBundle }>;
   pickFiles(): Promise<{ files: NativeSharedFile[] }>;
+  pickCastMedia(): Promise<{ items: NativeCastMediaItem[] }>;
+  registerCastUris(options: { uris: string[] }): Promise<{ items: NativeCastMediaItem[] }>;
+  openRemoteMediaStream(options: { url: string; title: string; mimeType?: string }): Promise<{ ok: boolean; error?: string }>;
   streamUriToLan(options: {
     transferId: string;
     uri: string;
@@ -130,6 +143,39 @@ export async function pickNativeFiles(): Promise<NativeSharedFile[]> {
     return Array.isArray(res?.files) ? res.files : [];
   } catch {
     return [];
+  }
+}
+
+export async function pickNativeCastMedia(): Promise<NativeCastMediaItem[]> {
+  if (!Capacitor.isNativePlatform()) return [];
+  try {
+    const res = await BeamNative.pickCastMedia();
+    return Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function registerNativeCastUris(uris: string[]): Promise<NativeCastMediaItem[]> {
+  if (!Capacitor.isNativePlatform() || uris.length === 0) return [];
+  try {
+    const res = await BeamNative.registerCastUris({ uris });
+    return Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function openExternalMediaStream(options: {
+  url: string;
+  title: string;
+  mimeType?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, error: "Not native Android" };
+  try {
+    return await BeamNative.openRemoteMediaStream(options);
+  } catch {
+    return { ok: false, error: "Failed to open player" };
   }
 }
 
