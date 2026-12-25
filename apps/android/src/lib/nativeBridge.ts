@@ -82,6 +82,12 @@ interface BeamNativePluginInterface {
     mimeType: string;
     content: string;
   }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
+  saveBase64FileToDownloads(options: {
+    fileName: string;
+    mimeType: string;
+    base64: string;
+  }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
+  sendDeckUdp(options: { host: string; payload: string }): Promise<void>;
   addListener(
     eventName: "beamShare",
     cb: (data: NativeShareBundle) => void
@@ -262,6 +268,26 @@ export async function saveNativeExport(options: {
   } catch {
     return { ok: false, error: "Export failed" };
   }
+}
+
+export async function saveNativeBase64File(options: {
+  fileName: string;
+  mimeType: string;
+  base64: string;
+}): Promise<{ ok: boolean; savedPath?: string; error?: string }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, error: "Not native Android" };
+  try {
+    return await BeamNative.saveBase64FileToDownloads(options);
+  } catch {
+    return { ok: false, error: "Save failed" };
+  }
+}
+
+export function sendNativeDeckUdp(host: string, payloadObj: Record<string, unknown>): void {
+  if (!Capacitor.isNativePlatform() || !host) return;
+  try {
+    void BeamNative.sendDeckUdp({ host, payload: JSON.stringify(payloadObj) });
+  } catch {}
 }
 
 export function onBeamShare(cb: (data: NativeShareBundle) => void): () => void {
