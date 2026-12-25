@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatBytes, type PeerDevice, type TransferItem } from "../lib/beamCore";
 import {
   openExternalMediaStream,
@@ -72,6 +73,8 @@ interface CinemaPanelProps {
   profileName: string;
   peers: PeerDevice[];
   transfers: TransferItem[];
+  loopbackUrl?: string;
+  localToken?: string;
 }
 
 function fmtTime(sec: number): string {
@@ -85,10 +88,27 @@ function fmtTime(sec: number): string {
     : `${m}:${String(r).padStart(2, "0")}`;
 }
 
-export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps) {
+export function CinemaPanel({
+  profileName,
+  peers,
+  transfers,
+  loopbackUrl = "",
+  localToken = "",
+}: CinemaPanelProps) {
   const desktopLanPeers = useMemo(
     () => peers.filter((p) => Boolean(p.lanUrl && p.lanToken)),
     [peers]
+  );
+
+  const toPlayableUrl = useCallback(
+    (directHttpUrl: string): string => {
+      if (!directHttpUrl) return "";
+      if (loopbackUrl && localToken && directHttpUrl.startsWith("http://")) {
+        return `${loopbackUrl}/beam-cinema/proxy?target=${encodeURIComponent(directHttpUrl)}&token=${encodeURIComponent(localToken)}`;
+      }
+      return directHttpUrl;
+    },
+    [loopbackUrl, localToken]
   );
 
   const [subTab, setSubTab] = useState<"watch" | "cast">("watch");
@@ -113,6 +133,7 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
   const [playerPaused, setPlayerPaused] = useState(false);
   const [playerTime, setPlayerTime] = useState(0);
   const [playerDur, setPlayerDur] = useState(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   // Reverse Cast (Phone -> PC) + Live Remote State
@@ -127,6 +148,7 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
     }
     setLoadingLib(true);
     setLibError(null);
+    const minSpin = new Promise((resolve) => window.setTimeout(resolve, 600));
     try {
       const base = targetPeer.lanUrl.replace(/\/$/, "");
       const res = await fetch(
@@ -134,8 +156,10 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { ok?: boolean; items?: RemoteCinemaItem[] };
+      await minSpin;
       setPcItems(Array.isArray(json.items) ? json.items : []);
     } catch {
+      await minSpin;
       setLibError("Could not load PC folders. Keep Beam open on your PC on the same Wi-Fi.");
     } finally {
       setLoadingLib(false);
@@ -388,10 +412,11 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {filteredPcItems.map((item) => {
-                const thumbUrl =
+                const rawThumb =
                   targetPeer?.lanUrl && targetPeer.lanToken
                     ? `${targetPeer.lanUrl.replace(/\/$/, "")}${item.thumbPath}?token=${encodeURIComponent(targetPeer.lanToken)}`
                     : "";
+                const thumbUrl = toPlayableUrl(rawThumb);
                 return (
                   <button
                     key={item.id}
@@ -401,6 +426,9 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
                       setActiveSubId(item.subtitles[0]?.id || "");
                       setAudioTrackList([]);
                       setPlaybackRate(1);
+                      setVideoError(null);
+                      setPlayerTime(0);
+                      setPlayerDur(0);
                     }}
                     className="text-left group rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 overflow-hidden shadow-sm active:scale-[0.98] transition"
                   >
@@ -410,21 +438,21 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
                           src={thumbUrl}
                           alt={item.name}
                           loading="lazy"
-                          className="w-full h-full object-cover"
+                          className="absolute inset-0 w-full h-full object-cover"
                           onError={(e) => {
                             e.currentTarget.style.display = "none";
                           }}
                         />
                       )}
                       {item.kind === "video" ? (
-                        <div className="w-9 h-9 rounded-full bg-black/60 backdrop-blur flex items-center justify-center text-white">
+                        <div className="relative z-10 w-9 h-9 rounded-full bg-black/60 backdrop-blur flex items-center justify-center text-white">
                           <Play className="w-4 h-4 fill-white ml-0.5" />
                         </div>
                       ) : item.kind === "audio" ? (
-                        <Music className="w-6 h-6 text-violet-400" />
-                      ) : (
-                        <ImageIcon className="w-6 h-6 text-sky-400 opacity-60" />
-                      )}
+                        <Music className="relative z-10 w-6 h-6 text-violet-400" />
+                      ) : !thumbUrl ? (
+                        <ImageIcon className="relative z-10 w-6 h-6 text-sky-400 opacity-60" />
+                      ) : null}
                       <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur text-[9px] font-bold text-white">
                         {item.ext}
                       </span>
@@ -633,217 +661,256 @@ export function CinemaPanel({ profileName, peers, transfers }: CinemaPanelProps)
         </div>
       )}
 
-      {/* Fullscreen In-App Zero-Copy Cinema Player */}
-      {playingItem && activeStreamUrl && (
-        <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between">
-          <div className="p-3 sm:p-4 safe-top flex items-center justify-between gap-2 bg-gradient-to-b from-black/90 to-transparent text-white">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold truncate">{playingItem.name}</div>
-              <div className="text-[10px] text-emerald-400">
-                Streaming from {targetPeer?.name} SSD &bull; Zero storage used
+      {/* Fullscreen In-App Zero-Copy Cinema Player (Portaled above Bottom Pill Navbar) */}
+      {playingItem &&
+        activeStreamUrl &&
+        createPortal(
+          <div className="fixed inset-0 z-[120] bg-black flex flex-col justify-between">
+            <div className="p-3 sm:p-4 safe-top flex items-center justify-between gap-2 bg-gradient-to-b from-black/90 to-transparent text-white">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold truncate">{playingItem.name}</div>
+                <div className="text-[10px] text-emerald-400">
+                  Streaming from {targetPeer?.name} SSD &bull; Zero storage used
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() =>
-                  void openExternalMediaStream({
-                    url: activeStreamUrl,
-                    title: playingItem.name,
-                    mimeType: playingItem.mimeType,
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-[11px] font-semibold"
-                title="Stream in VLC / MX Player (great for AC3/DTS MKV audio tracks)"
-              >
-                <ExternalLink className="w-3.5 h-3.5" /> VLC/MX
-              </button>
-              <button
-                type="button"
-                onClick={() => setPlayingItem(null)}
-                className="p-2 rounded-full bg-white/15"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 flex items-center justify-center px-2">
-            {playingItem.kind === "video" ? (
-              <video
-                ref={videoRef}
-                key={playingItem.id}
-                src={activeStreamUrl}
-                autoPlay
-                playsInline
-                onLoadedMetadata={(e) => {
-                  const vid = e.currentTarget as HTMLVideoElement & {
-                    audioTracks?: ArrayLike<{ enabled: boolean; label?: string; language?: string }>;
-                  };
-                  setPlayerDur(Number.isFinite(vid.duration) ? vid.duration : 0);
-                  vid.playbackRate = playbackRate;
-                  const tracks = vid.audioTracks;
-                  if (tracks && tracks.length > 0) {
-                    const parsed: { index: number; label: string }[] = [];
-                    for (let i = 0; i < tracks.length; i += 1) {
-                      parsed.push({
-                        index: i,
-                        label: tracks[i].label || tracks[i].language || `Track ${i + 1}`,
-                      });
-                    }
-                    setAudioTrackList(parsed);
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openExternalMediaStream({
+                      url: activeStreamUrl,
+                      title: playingItem.name,
+                      mimeType: playingItem.mimeType,
+                    })
                   }
-                }}
-                onTimeUpdate={(e) => setPlayerTime(e.currentTarget.currentTime)}
-                onPlay={() => setPlayerPaused(false)}
-                onPause={() => setPlayerPaused(true)}
-                className="max-h-full max-w-full rounded-xl"
-              >
-                {playingItem.subtitles.map((sub) =>
-                  sub.id === activeSubId && targetPeer?.lanUrl && targetPeer.lanToken ? (
-                    <track
-                      key={sub.id}
-                      kind="subtitles"
-                      label={sub.label}
-                      srcLang={sub.lang}
-                      src={`${targetPeer.lanUrl.replace(/\/$/, "")}${sub.subPath}?token=${encodeURIComponent(targetPeer.lanToken)}`}
-                      default
-                    />
-                  ) : null
-                )}
-              </video>
-            ) : playingItem.kind === "audio" ? (
-              <audio key={playingItem.id} src={activeStreamUrl} controls autoPlay className="w-full max-w-md" />
-            ) : (
-              <img
-                src={activeStreamUrl}
-                alt={playingItem.name}
-                className="max-h-full max-w-full object-contain"
-              />
-            )}
-          </div>
-
-          {playingItem.kind === "video" && (
-            <div className="p-3 sm:p-4 safe-bottom bg-gradient-to-t from-black/95 via-black/80 to-transparent text-white space-y-2.5">
-              <div className="space-y-1">
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(1, playerDur)}
-                  value={Math.min(playerTime, Math.max(1, playerDur))}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    setPlayerTime(next);
-                    if (videoRef.current) videoRef.current.currentTime = next;
-                  }}
-                  className="w-full accent-emerald-500"
-                />
-                <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
-                  <span>{fmtTime(playerTime)}</span>
-                  <span>{fmtTime(playerDur)}</span>
-                </div>
+                  className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-[11px] font-semibold"
+                  title="Stream in VLC / MX Player (great for AC3/DTS MKV audio tracks)"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> VLC/MX
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlayingItem(null)}
+                  className="p-2 rounded-full bg-white/15"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
+            </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (videoRef.current) {
-                        videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+            <div className="flex-1 min-h-0 flex items-center justify-center px-2 relative">
+              {playingItem.kind === "video" ? (
+                videoError ? (
+                  <div className="max-w-xs text-center space-y-3 p-5 rounded-3xl bg-zinc-900/90 border border-white/10 text-white">
+                    <Film className="w-8 h-8 text-emerald-400 mx-auto" />
+                    <div className="text-xs font-semibold">{videoError}</div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openExternalMediaStream({
+                          url: activeStreamUrl,
+                          title: playingItem.name,
+                          mimeType: playingItem.mimeType,
+                        })
+                      }
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-500 text-zinc-950 py-2.5 px-4 text-xs font-bold"
+                    >
+                      <ExternalLink className="w-4 h-4" /> Open in VLC / MX Player
+                    </button>
+                  </div>
+                ) : (
+                  <video
+                    ref={videoRef}
+                    key={playingItem.id}
+                    src={toPlayableUrl(activeStreamUrl)}
+                    autoPlay
+                    playsInline
+                    crossOrigin="anonymous"
+                    onLoadedMetadata={(e) => {
+                      setVideoError(null);
+                      const vid = e.currentTarget as HTMLVideoElement & {
+                        audioTracks?: ArrayLike<{ enabled: boolean; label?: string; language?: string }>;
+                      };
+                      setPlayerDur(Number.isFinite(vid.duration) ? vid.duration : 0);
+                      vid.playbackRate = playbackRate;
+                      const tracks = vid.audioTracks;
+                      if (tracks && tracks.length > 0) {
+                        const parsed: { index: number; label: string }[] = [];
+                        for (let i = 0; i < tracks.length; i += 1) {
+                          parsed.push({
+                            index: i,
+                            label: tracks[i].label || tracks[i].language || `Track ${i + 1}`,
+                          });
+                        }
+                        setAudioTrackList(parsed);
                       }
                     }}
-                    className="px-2.5 py-1.5 rounded-xl bg-white/10 text-xs font-semibold"
+                    onError={() =>
+                      setVideoError(
+                        `This ${playingItem.ext} video/audio codec isn't supported inside the built-in player. Stream it cleanly with VLC or MX Player!`
+                      )
+                    }
+                    onTimeUpdate={(e) => setPlayerTime(e.currentTarget.currentTime)}
+                    onPlay={() => setPlayerPaused(false)}
+                    onPause={() => setPlayerPaused(true)}
+                    className="max-h-full max-w-full rounded-xl"
                   >
-                    -10s
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const v = videoRef.current;
-                      if (!v) return;
-                      if (v.paused) void v.play();
-                      else v.pause();
+                    {playingItem.subtitles.map((sub) =>
+                      sub.id === activeSubId && targetPeer?.lanUrl && targetPeer.lanToken ? (
+                        <track
+                          key={sub.id}
+                          kind="subtitles"
+                          label={sub.label}
+                          srcLang={sub.lang}
+                          src={toPlayableUrl(
+                            `${targetPeer.lanUrl.replace(/\/$/, "")}${sub.subPath}?token=${encodeURIComponent(targetPeer.lanToken)}`
+                          )}
+                          default
+                        />
+                      ) : null
+                    )}
+                  </video>
+                )
+              ) : playingItem.kind === "audio" ? (
+                <audio
+                  key={playingItem.id}
+                  src={toPlayableUrl(activeStreamUrl)}
+                  controls
+                  autoPlay
+                  className="w-full max-w-md"
+                />
+              ) : (
+                <img
+                  key={playingItem.id}
+                  src={toPlayableUrl(activeStreamUrl)}
+                  alt={playingItem.name}
+                  className="max-h-full max-w-full object-contain rounded-xl"
+                />
+              )}
+            </div>
+
+            {playingItem.kind === "video" && !videoError && (
+              <div className="p-4 pb-6 safe-bottom bg-gradient-to-t from-black/95 via-black/85 to-transparent text-white space-y-2.5">
+                <div className="space-y-1">
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, playerDur)}
+                    value={Math.min(playerTime, Math.max(1, playerDur))}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setPlayerTime(next);
+                      if (videoRef.current) videoRef.current.currentTime = next;
                     }}
-                    className="w-10 h-10 rounded-full bg-emerald-500 text-zinc-950 flex items-center justify-center"
-                  >
-                    {playerPaused ? <Play className="w-4 h-4 fill-zinc-950 ml-0.5" /> : <Pause className="w-4 h-4 fill-zinc-950" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (videoRef.current) {
-                        videoRef.current.currentTime += 10;
-                      }
-                    }}
-                    className="px-2.5 py-1.5 rounded-xl bg-white/10 text-xs font-semibold"
-                  >
-                    +10s
-                  </button>
+                    className="w-full accent-emerald-500"
+                  />
+                  <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
+                    <span>{fmtTime(playerTime)}</span>
+                    <span>{fmtTime(playerDur)}</span>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <select
-                    value={playbackRate}
-                    onChange={(e) => {
-                      const r = Number(e.target.value);
-                      setPlaybackRate(r);
-                      if (videoRef.current) videoRef.current.playbackRate = r;
-                    }}
-                    className="rounded-xl bg-zinc-900 border border-white/15 px-2 py-1 text-white"
-                  >
-                    {[0.75, 1, 1.25, 1.5, 2].map((r) => (
-                      <option key={r} value={r}>
-                        {r}x
-                      </option>
-                    ))}
-                  </select>
-
-                  {playingItem.subtitles.length > 0 && (
-                    <select
-                      value={activeSubId}
-                      onChange={(e) => setActiveSubId(e.target.value)}
-                      className="rounded-xl bg-zinc-900 border border-white/15 px-2 py-1 text-white max-w-[130px]"
-                    >
-                      <option value="">CC: Off</option>
-                      {playingItem.subtitles.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          CC: {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  {audioTrackList.length > 1 && (
-                    <select
-                      value={activeAudioIdx}
-                      onChange={(e) => {
-                        const idx = Number(e.target.value);
-                        setActiveAudioIdx(idx);
-                        const vid = videoRef.current as (HTMLVideoElement & {
-                          audioTracks?: ArrayLike<{ enabled: boolean }>;
-                        }) | null;
-                        if (vid?.audioTracks) {
-                          for (let i = 0; i < vid.audioTracks.length; i += 1) {
-                            vid.audioTracks[i].enabled = i === idx;
-                          }
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (videoRef.current) {
+                          videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
                         }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/10 text-xs font-semibold"
+                    >
+                      -10s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const v = videoRef.current;
+                        if (!v) return;
+                        if (v.paused) void v.play();
+                        else v.pause();
+                      }}
+                      className="w-10 h-10 rounded-full bg-emerald-500 text-zinc-950 flex items-center justify-center"
+                    >
+                      {playerPaused ? <Play className="w-4 h-4 fill-zinc-950 ml-0.5" /> : <Pause className="w-4 h-4 fill-zinc-950" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (videoRef.current) {
+                          videoRef.current.currentTime += 10;
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/10 text-xs font-semibold"
+                    >
+                      +10s
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <select
+                      value={playbackRate}
+                      onChange={(e) => {
+                        const r = Number(e.target.value);
+                        setPlaybackRate(r);
+                        if (videoRef.current) videoRef.current.playbackRate = r;
                       }}
                       className="rounded-xl bg-zinc-900 border border-white/15 px-2 py-1 text-white"
                     >
-                      {audioTrackList.map((t) => (
-                        <option key={t.index} value={t.index}>
-                          Audio: {t.label}
+                      {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                        <option key={r} value={r}>
+                          {r}x
                         </option>
                       ))}
                     </select>
-                  )}
+
+                    {playingItem.subtitles.length > 0 && (
+                      <select
+                        value={activeSubId}
+                        onChange={(e) => setActiveSubId(e.target.value)}
+                        className="rounded-xl bg-zinc-900 border border-white/15 px-2 py-1 text-white max-w-[130px]"
+                      >
+                        <option value="">CC: Off</option>
+                        {playingItem.subtitles.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            CC: {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {audioTrackList.length > 1 && (
+                      <select
+                        value={activeAudioIdx}
+                        onChange={(e) => {
+                          const idx = Number(e.target.value);
+                          setActiveAudioIdx(idx);
+                          const vid = videoRef.current as (HTMLVideoElement & {
+                            audioTracks?: ArrayLike<{ enabled: boolean }>;
+                          }) | null;
+                          if (vid?.audioTracks) {
+                            for (let i = 0; i < vid.audioTracks.length; i += 1) {
+                              vid.audioTracks[i].enabled = i === idx;
+                            }
+                          }
+                        }}
+                        className="rounded-xl bg-zinc-900 border border-white/15 px-2 py-1 text-white"
+                      >
+                        {audioTrackList.map((t) => (
+                          <option key={t.index} value={t.index}>
+                            Audio: {t.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
