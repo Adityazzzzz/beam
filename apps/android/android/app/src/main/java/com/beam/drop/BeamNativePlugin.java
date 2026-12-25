@@ -68,6 +68,7 @@ public class BeamNativePlugin extends Plugin {
     private static BeamNativePlugin activeInstance = null;
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ExecutorService deckUdpExecutor = Executors.newSingleThreadExecutor();
     private final String lanToken = UUID.randomUUID().toString().replace("-", "").substring(0, 20);
     private final Map<String, JSObject> lanPeers = new ConcurrentHashMap<>();
     private final Map<String, OutboxItem> outboxOffers = new ConcurrentHashMap<>();
@@ -729,6 +730,77 @@ public class BeamNativePlugin extends Plugin {
             res.put("dataUrl", dataUrl);
             call.resolve(res);
         });
+    }
+
+    @PluginMethod
+    public void sendDeckUdp(PluginCall call) {
+        String targetHost = call.getString("host", "");
+        String payload = call.getString("payload", "");
+        if (targetHost == null || targetHost.isEmpty() || payload == null || payload.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        deckUdpExecutor.execute(() -> {
+            try {
+                byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+                DatagramSocket s = udpSocket != null && !udpSocket.isClosed() ? udpSocket : new DatagramSocket();
+                InetAddress addr = InetAddress.getByName(targetHost);
+                s.send(new DatagramPacket(bytes, bytes.length, addr, UDP_PORT));
+                if (s != udpSocket) s.close();
+            } catch (Exception ignored) {
+            }
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void saveBase64FileToDownloads(PluginCall call) {
+        String fileName = sanitizeFileName(call.getString("fileName", "beam-screenshot.png"));
+        String mimeType = call.getString("mimeType", "image/png");
+        String b64 = call.getString("base64", "");
+        if (b64.contains(",")) b64 = b64.substring(b64.indexOf(',') + 1);
+        try {
+            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Beam");
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                ContentResolver cr = getContext().getContentResolver();
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IOException("MediaStore insert failed");
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new IOException("Output stream failed");
+                    out.write(bytes);
+                    out.flush();
+                }
+                cv.clear();
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(uri, cv, null, null);
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("savedPath", "Downloads/Beam/" + fileName);
+                call.resolve(res);
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Beam");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("savedPath", f.getAbsolutePath());
+                call.resolve(res);
+            }
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
     }
 
     @PluginMethod
