@@ -10,6 +10,7 @@ import {
   Clapperboard,
   FileText,
   Film,
+  Gamepad2,
   Globe,
   Image as ImageIcon,
   Laptop,
@@ -30,6 +31,7 @@ import { BeamLogo } from "./components/BeamLogo";
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { CinemaPanel } from "./components/CinemaPanel";
+import { RemoteDeckPanel } from "./components/RemoteDeckPanel";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import {
   AndroidSignalingClient,
@@ -71,7 +73,7 @@ import {
   type TrashPurgeDays,
 } from "./lib/transferHistory";
 
-type TabId = "drop" | "activity" | "cinema";
+type TabId = "drop" | "activity" | "cinema" | "remote";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -543,6 +545,7 @@ export default function App() {
     { id: "drop", label: "Drop", badge: mergedPeers.length || undefined, Icon: Radio },
     { id: "activity", label: "Transfers", badge: activeTransfers.length || undefined, Icon: Activity },
     { id: "cinema", label: "Stream", Icon: Clapperboard },
+    { id: "remote", label: "Remote", Icon: Gamepad2 },
   ];
 
   return (
@@ -897,13 +900,15 @@ export default function App() {
               localToken={lanInfo?.lanToken || ""}
             />
           )}
+
+          {tab === "remote" && <RemoteDeckPanel peers={mergedPeers} />}
         </main>
       </div>
 
       {/* Theme-Matched Floating Pill Dock (Bottom Nav) */}
       <nav
         aria-label="Primary navigation"
-        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-[#141418]/92 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all duration-300"
+        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-[#141418]/92 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all duration-300"
       >
         {navItems.map(({ id, label, badge, Icon }) => {
           const active = tab === id;
@@ -913,16 +918,16 @@ export default function App() {
               type="button"
               onClick={() => setTab(id)}
               aria-label={label}
-              className={`relative w-12 h-11 rounded-full flex items-center justify-center transition-all duration-300 ease-out active:scale-90 ${
+              className={`relative w-11 h-10 sm:w-12 sm:h-11 rounded-full flex items-center justify-center transition-all duration-300 ease-out active:scale-90 ${
                 active
                   ? "bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 ring-2 ring-emerald-500/45 shadow-[0_6px_22px_-4px_rgba(16,185,129,0.5)] scale-105"
                   : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5"
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <Icon className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
               {badge !== undefined && badge > 0 && (
                 <span
-                  className={`absolute top-1.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center transition ${
+                  className={`absolute top-1 right-1 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center transition ${
                     active ? "bg-emerald-500 text-zinc-950" : "bg-emerald-500/90 text-zinc-950"
                   }`}
                 >
@@ -937,9 +942,9 @@ export default function App() {
           type="button"
           onClick={() => setShowQrSheet(true)}
           aria-label="Wi-Fi QR Drop"
-          className="relative w-12 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
+          className="relative w-11 h-10 sm:w-12 sm:h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
         >
-          <QrCode className="w-5 h-5" />
+          <QrCode className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
         </button>
 
         <button
@@ -950,9 +955,9 @@ export default function App() {
             setShowSettingsSheet(true);
           }}
           aria-label="Settings"
-          className="relative w-12 h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
+          className="relative w-11 h-10 sm:w-12 sm:h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
         >
-          <Settings className="w-5 h-5" />
+          <Settings className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
         </button>
       </nav>
 
