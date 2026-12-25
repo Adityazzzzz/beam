@@ -207,6 +207,7 @@ public class BeamNativePlugin extends Plugin {
 
         JSObject res = new JSObject();
         res.put("lanUrl", getLanUrl());
+        res.put("loopbackUrl", "http://127.0.0.1:" + httpPort);
         res.put("lanToken", lanToken);
         call.resolve(res);
     }
@@ -896,17 +897,17 @@ public class BeamNativePlugin extends Plugin {
     }
 
     private void startHttpServer() {
-        executor.execute(() -> {
-            for (int port = HTTP_BASE_PORT; port < HTTP_BASE_PORT + 20; port++) {
-                try {
-                    httpServer = new ServerSocket(port);
-                    httpPort = port;
-                    break;
-                } catch (Exception ignored) {
-                }
+        for (int port = HTTP_BASE_PORT; port < HTTP_BASE_PORT + 20; port++) {
+            try {
+                httpServer = new ServerSocket(port);
+                httpPort = port;
+                break;
+            } catch (Exception ignored) {
             }
-            if (httpServer == null) return;
+        }
+        if (httpServer == null) return;
 
+        executor.execute(() -> {
             while (running && !httpServer.isClosed()) {
                 try {
                     Socket client = httpServer.accept();
@@ -1045,6 +1046,75 @@ public class BeamNativePlugin extends Plugin {
                     arr.put(o);
                 }
                 sendSimpleResponse(out, 200, "application/json", arr.toString());
+                return;
+            }
+
+            if (("GET".equals(method) || "HEAD".equals(method)) && "/beam-cinema/proxy".equals(pathOnly)) {
+                String token = headers.getOrDefault("x-beam-token", "");
+                if (!lanToken.equals(token) && !fullPath.contains("token=" + lanToken)) {
+                    sendSimpleResponse(out, 403, "text/plain", "Unauthorized");
+                    return;
+                }
+                String targetRaw = null;
+                int tIdx = fullPath.indexOf("target=");
+                if (tIdx >= 0) {
+                    int endIdx = fullPath.indexOf('&', tIdx + 7);
+                    String enc = endIdx > tIdx ? fullPath.substring(tIdx + 7, endIdx) : fullPath.substring(tIdx + 7);
+                    targetRaw = URLDecoder.decode(enc, "UTF-8");
+                }
+                if (targetRaw == null || !targetRaw.startsWith("http://")) {
+                    sendSimpleResponse(out, 400, "text/plain", "Bad proxy target");
+                    return;
+                }
+                URL targetUrl = new URL(targetRaw);
+                InetAddress addr = InetAddress.getByName(targetUrl.getHost());
+                if (!addr.isSiteLocalAddress() && !addr.isLoopbackAddress()) {
+                    sendSimpleResponse(out, 403, "text/plain", "LAN target only");
+                    return;
+                }
+                HttpURLConnection conn = (HttpURLConnection) targetUrl.openConnection();
+                conn.setRequestMethod(method);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(30000);
+                String rangeHdr = headers.get("range");
+                if (rangeHdr != null && !rangeHdr.isEmpty()) {
+                    conn.setRequestProperty("Range", rangeHdr);
+                }
+                int code = conn.getResponseCode();
+                String statusMsg = code == 206 ? "Partial Content" : code == 200 ? "OK" : code == 416 ? "Range Not Satisfiable" : "Error";
+                String cType = conn.getContentType();
+                String cRange = conn.getHeaderField("Content-Range");
+                String aRanges = conn.getHeaderField("Accept-Ranges");
+                long cLen = conn.getContentLengthLong();
+
+                StringBuilder hdr = new StringBuilder();
+                hdr.append("HTTP/1.1 ").append(code).append(" ").append(statusMsg).append("\r\n");
+                hdr.append("Access-Control-Allow-Origin: *\r\n");
+                hdr.append("Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, Content-Type\r\n");
+                if (cType != null) hdr.append("Content-Type: ").append(cType).append("\r\n");
+                if (aRanges != null) hdr.append("Accept-Ranges: ").append(aRanges).append("\r\n");
+                else hdr.append("Accept-Ranges: bytes\r\n");
+                if (cRange != null) hdr.append("Content-Range: ").append(cRange).append("\r\n");
+                if (cLen >= 0) hdr.append("Content-Length: ").append(cLen).append("\r\n");
+                hdr.append("Connection: close\r\n\r\n");
+                out.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+                if ("HEAD".equals(method)) {
+                    out.flush();
+                    conn.disconnect();
+                    return;
+                }
+                InputStream remoteIn = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (remoteIn != null) {
+                    try (InputStream src = remoteIn) {
+                        byte[] buf = new byte[BUFFER_SIZE];
+                        int n;
+                        while ((n = src.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                }
+                out.flush();
+                conn.disconnect();
                 return;
             }
 
