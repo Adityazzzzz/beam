@@ -40,7 +40,7 @@ interface BeamNativePluginInterface {
     kind: DeviceKind;
     roomCode: string;
     autoAcceptPaired: boolean;
-  }): Promise<{ lanUrl: string; lanToken: string }>;
+  }): Promise<{ lanUrl: string; loopbackUrl?: string; lanToken: string }>;
   updateIdentity(options: {
     deviceId: string;
     name: string;
@@ -104,7 +104,7 @@ export async function startLanServices(options: {
   kind: DeviceKind;
   roomCode: string;
   autoAcceptPaired: boolean;
-}): Promise<{ lanUrl: string; lanToken: string } | null> {
+}): Promise<{ lanUrl: string; loopbackUrl?: string; lanToken: string } | null> {
   if (!Capacitor.isNativePlatform()) return null;
   try {
     return await BeamNative.startLanServices(options);
