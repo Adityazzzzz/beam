@@ -19,6 +19,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from "electron";
+import { deckController, type DeckMacroTile } from "./deckController.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const preloadPath = path.join(__dirname, "preload.cjs");
@@ -921,6 +922,88 @@ function startLanHttpServer() {
       return;
     }
 
+    if (req.method === "GET" && parsed.pathname === "/beam-deck/macros") {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          deviceName: myIdentity.name,
+          ...deckController.getStatus(),
+          macros: deckController.loadMacros(),
+        })
+      );
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/beam-deck/screenshot") {
+      const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
+      const cap = await deckController.captureScreenshot();
+      if (!cap) {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("Screenshot unavailable");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Content-Length": String(cap.png.length),
+        "Cache-Control": "no-store",
+      });
+      res.end(cap.png);
+      return;
+    }
+
+    if (req.method === "POST" && parsed.pathname === "/beam-deck/action") {
+      const body = await readJsonBody(req, 64 * 1024);
+      const token = String(body?.token || req.headers["x-beam-token"] || "");
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      const type = String(body?.type || "");
+      if (type === "move") {
+        deckController.moveCursor(Number(body?.dx || 0), Number(body?.dy || 0));
+      } else if (type === "click") {
+        const btn = String(body?.button || "left");
+        deckController.click(
+          btn === "right" || btn === "middle" || btn === "dbl" ? btn : "left"
+        );
+      } else if (type === "mouse") {
+        const btn = body?.button === "right" ? "right" : "left";
+        deckController.mouseDown(btn, Boolean(body?.down));
+      } else if (type === "scroll") {
+        deckController.scroll(Number(body?.dx || 0), Number(body?.dy || 0));
+      } else if (type === "pinch") {
+        deckController.pinchZoom(Number(body?.delta || 0));
+      } else if (type === "key") {
+        deckController.tapKey(String(body?.key || ""));
+      } else if (type === "hotkey") {
+        deckController.sendHotkey(String(body?.combo || ""));
+      } else if (type === "text") {
+        deckController.typeText(String(body?.text || ""));
+      } else if (type === "power") {
+        const mode = String(body?.mode || "");
+        if (mode === "lock") deckController.lockPc();
+        else if (mode === "sleep") deckController.sleepPc();
+      } else if (type === "macro") {
+        deckController.runMacro(String(body?.id || ""));
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, ...deckController.getStatus() }));
+      return;
+    }
+
     if (req.method === "GET" && parsed.pathname.startsWith("/beam-file/")) {
       const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
       if (token !== lanToken) {
@@ -1086,6 +1169,14 @@ function startUdpDiscovery() {
     try {
       const data = JSON.parse(msg.toString("utf8")) as {
         magic?: string;
+        token?: string;
+        type?: string;
+        dx?: number;
+        dy?: number;
+        delta?: number;
+        button?: string;
+        down?: boolean;
+        key?: string;
         deviceId?: string;
         name?: string;
         kind?: "desktop" | "android" | "tablet" | "web";
@@ -1093,6 +1184,24 @@ function startUdpDiscovery() {
         lanUrl?: string;
         lanToken?: string;
       };
+      if (data.magic === "BEAM_DECK_V1") {
+        if (data.token !== lanToken) return;
+        if (data.type === "move") {
+          deckController.moveCursor(Number(data.dx || 0), Number(data.dy || 0));
+        } else if (data.type === "scroll") {
+          deckController.scroll(Number(data.dx || 0), Number(data.dy || 0));
+        } else if (data.type === "pinch") {
+          deckController.pinchZoom(Number(data.delta || 0));
+        } else if (data.type === "click") {
+          const b = data.button;
+          deckController.click(b === "right" || b === "middle" || b === "dbl" ? b : "left");
+        } else if (data.type === "mouse") {
+          deckController.mouseDown(data.button === "right" ? "right" : "left", Boolean(data.down));
+        } else if (data.type === "key" && data.key) {
+          deckController.tapKey(data.key);
+        }
+        return;
+      }
       if (data.magic !== "BEAM_V1" || !data.deviceId || data.deviceId === myIdentity.deviceId) return;
 
       const wasNew = !lanPeers.has(data.deviceId);
@@ -1386,6 +1495,14 @@ function pollPeerOutboxes() {
 app.whenReady().then(() => {
   startLanHttpServer();
   startUdpDiscovery();
+  deckController.warmUp();
+  deckController.setOnActivity((label) => {
+    mainWindow?.webContents.send("desktop:deck-activity", {
+      ...deckController.getStatus(),
+      lastAction: label,
+      macros: deckController.loadMacros(),
+    });
+  });
   setInterval(pollPeerOutboxes, 2000);
   createMainWindow();
 
@@ -1745,6 +1862,38 @@ app.whenReady().then(() => {
     }
     currentCastSession = { ...currentCastSession, ...patch, updatedAt: Date.now() };
   });
+
+  ipcMain.handle("desktop:deck-get-state", (event) => {
+    if (!isKnownSender(event)) return null;
+    return {
+      ...deckController.getStatus(),
+      macros: deckController.loadMacros(),
+    };
+  });
+
+  ipcMain.handle("desktop:deck-set-enabled", (event, enabled: boolean) => {
+    if (!isKnownSender(event)) return null;
+    deckController.setEnabled(Boolean(enabled));
+    return {
+      ...deckController.getStatus(),
+      macros: deckController.loadMacros(),
+    };
+  });
+
+  ipcMain.handle("desktop:deck-add-macro", (event, tile: Omit<DeckMacroTile, "id">) => {
+    if (!isKnownSender(event) || !tile) return null;
+    return deckController.addMacro(tile);
+  });
+
+  ipcMain.handle("desktop:deck-remove-macro", (event, id: string) => {
+    if (!isKnownSender(event) || typeof id !== "string") return null;
+    return deckController.removeMacro(id);
+  });
+
+  ipcMain.handle("desktop:deck-test-macro", (event, id: string) => {
+    if (!isKnownSender(event) || typeof id !== "string") return false;
+    return deckController.runMacro(id);
+  });
 });
 
 app.on("will-quit", () => {
@@ -1753,4 +1902,5 @@ app.on("will-quit", () => {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  deckController.dispose();
 });
