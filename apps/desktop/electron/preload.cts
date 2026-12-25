@@ -108,6 +108,18 @@ contextBridge.exposeInMainWorld("beamDesktop", {
     return () => ipcRenderer.removeListener("desktop:cinema-cast-command", h);
   },
 
+  deckGetState: () => ipcRenderer.invoke("desktop:deck-get-state"),
+  deckSetEnabled: (enabled: boolean) => ipcRenderer.invoke("desktop:deck-set-enabled", enabled),
+  deckAddMacro: (tile: { label: string; kind: "app" | "script" | "hotkey"; command: string; color?: string }) =>
+    ipcRenderer.invoke("desktop:deck-add-macro", tile),
+  deckRemoveMacro: (id: string) => ipcRenderer.invoke("desktop:deck-remove-macro", id),
+  deckTestMacro: (id: string) => ipcRenderer.invoke("desktop:deck-test-macro", id),
+  onDeckActivity: (cb: (state: unknown) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, s: unknown) => cb(s);
+    ipcRenderer.on("desktop:deck-activity", h);
+    return () => ipcRenderer.removeListener("desktop:deck-activity", h);
+  },
+
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => {
     const h = (_e: Electron.IpcRendererEvent, peers: LanPeerBeacon[]) => cb(peers);
     ipcRenderer.on("desktop:lan-peers", h);
