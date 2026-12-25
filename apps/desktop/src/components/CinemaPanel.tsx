@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatBytes } from "@beam/core";
 import {
   ChevronLeft,
@@ -64,7 +65,10 @@ export function CinemaPanel({
     if (!window.beamDesktop?.cinemaGetLibrary) return;
     setLoading(true);
     try {
-      const res = await window.beamDesktop.cinemaGetLibrary();
+      const [res] = await Promise.all([
+        window.beamDesktop.cinemaGetLibrary(),
+        new Promise((resolve) => window.setTimeout(resolve, 600)),
+      ]);
       if (res) setLibrary(res);
     } finally {
       setLoading(false);
@@ -180,11 +184,12 @@ export function CinemaPanel({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            disabled={loading}
             onClick={() => void refreshLibrary()}
-            className="inline-flex items-center gap-1.5 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-950/70 px-3 py-2 text-xs font-medium hover:border-emerald-500/40 transition"
+            className="inline-flex items-center gap-1.5 rounded-2xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-950/70 px-3 py-2 text-xs font-medium hover:border-emerald-500/40 disabled:opacity-75 transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Rescan</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-emerald-500" : ""}`} />
+            <span>{loading ? "Rescanning..." : "Rescan"}</span>
           </button>
           <button
             type="button"
@@ -321,21 +326,21 @@ export function CinemaPanel({
                       src={thumb}
                       alt={item.name}
                       loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                      className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition duration-500"
                       onError={(e) => {
                         e.currentTarget.style.display = "none";
                       }}
                     />
                   ) : null}
                   {item.kind === "video" ? (
-                    <div className="w-9 h-9 rounded-full bg-black/60 backdrop-blur flex items-center justify-center text-white pointer-events-none">
+                    <div className="relative z-10 w-9 h-9 rounded-full bg-black/60 backdrop-blur flex items-center justify-center text-white pointer-events-none">
                       <Play className="w-4 h-4 fill-white ml-0.5" />
                     </div>
                   ) : item.kind === "audio" ? (
-                    <Music className="w-7 h-7 text-violet-400" />
-                  ) : (
-                    <ImageIcon className="w-7 h-7 text-sky-400 opacity-50" />
-                  )}
+                    <Music className="relative z-10 w-7 h-7 text-violet-400" />
+                  ) : !thumb ? (
+                    <ImageIcon className="relative z-10 w-7 h-7 text-sky-400 opacity-50" />
+                  ) : null}
                   <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur text-[9px] font-bold text-white">
                     {item.ext}
                   </span>
@@ -358,188 +363,218 @@ export function CinemaPanel({
         </div>
       )}
 
-      {/* Local Test / Quick Player Modal */}
-      {localPreview && (
-        <div
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xl flex flex-col justify-between p-4 sm:p-6"
-          onClick={() => setLocalPreview(null)}
-        >
-          <div className="flex items-center justify-between text-white" onClick={(e) => e.stopPropagation()}>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold truncate">{localPreview.name}</div>
-              <div className="text-[11px] text-zinc-400">{formatBytes(localPreview.size)}</div>
-            </div>
-            <div className="flex items-center gap-2">
-              {localPreview.subtitles.length > 0 && (
-                <select
-                  value={activeSubId}
-                  onChange={(e) => setActiveSubId(e.target.value)}
-                  className="rounded-xl bg-zinc-900 border border-white/15 px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value="">Subtitles: Off</option>
-                  {localPreview.subtitles.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      CC: {s.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button
-                type="button"
-                onClick={() => setLocalPreview(null)}
-                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 min-h-0 flex items-center justify-center my-3" onClick={(e) => e.stopPropagation()}>
-            {localPreview.kind === "video" ? (
-              <video
-                key={localPreview.id}
-                src={`${lanUrl}${localPreview.streamPath}?token=${lanToken}`}
-                controls
-                autoPlay
-                className="max-h-[75vh] max-w-full rounded-2xl shadow-2xl"
-              >
-                {localPreview.subtitles.map((sub) =>
-                  sub.id === activeSubId ? (
-                    <track
-                      key={sub.id}
-                      kind="subtitles"
-                      label={sub.label}
-                      srcLang={sub.lang}
-                      src={`${lanUrl}${sub.subPath}?token=${lanToken}`}
-                      default
-                    />
-                  ) : null
+      {/* Local Test / Quick Player Modal (Portaled above window header) */}
+      {localPreview &&
+        createPortal(
+          <div
+            className="no-drag fixed inset-0 z-[120] bg-black/92 backdrop-blur-xl flex flex-col justify-between p-4 sm:p-6"
+            onClick={() => setLocalPreview(null)}
+          >
+            <div className="no-drag flex items-center justify-between text-white" onClick={(e) => e.stopPropagation()}>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold truncate">{localPreview.name}</div>
+                <div className="text-[11px] text-zinc-400">{formatBytes(localPreview.size)}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                {localPreview.subtitles.length > 0 && (
+                  <select
+                    value={activeSubId}
+                    onChange={(e) => setActiveSubId(e.target.value)}
+                    className="rounded-xl bg-zinc-900 border border-white/15 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="">Subtitles: Off</option>
+                    {localPreview.subtitles.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        CC: {s.label}
+                      </option>
+                    ))}
+                  </select>
                 )}
-              </video>
-            ) : localPreview.kind === "audio" ? (
-              <audio
-                key={localPreview.id}
-                src={`${lanUrl}${localPreview.streamPath}?token=${lanToken}`}
-                controls
-                autoPlay
-                className="w-full max-w-md"
-              />
-            ) : (
-              <img
-                src={`${lanUrl}${localPreview.streamPath}?token=${lanToken}`}
-                alt={localPreview.name}
-                className="max-h-[75vh] max-w-full rounded-2xl object-contain"
-              />
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Fullscreen / Theater Phone-to-PC Cast Stage */}
-      {castSession?.active && currentCastEntry && !castMinimized && (
-        <div className="fixed inset-0 z-50 bg-[#050507]/96 backdrop-blur-2xl flex flex-col justify-between p-4 sm:p-6">
-          <div className="flex items-center justify-between gap-3 text-white">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 text-emerald-400 px-2.5 py-1 text-[11px] font-semibold shrink-0">
-                <Sparkles className="w-3 h-3" /> Cast from {castSession.fromName}
-              </span>
-              <span className="text-sm font-semibold truncate">{currentCastEntry.title}</span>
-              {castSession.items.length > 1 && (
-                <span className="text-xs text-zinc-400 shrink-0">
-                  ({castSession.index + 1} / {castSession.items.length})
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {castSession.mode === "slideshow" && (
                 <button
                   type="button"
-                  onClick={() => setAutoSlide((v) => !v)}
-                  className={`rounded-xl px-2.5 py-1.5 text-xs font-medium ${
-                    autoSlide ? "bg-emerald-500 text-zinc-950" : "bg-white/10 text-zinc-300"
-                  }`}
+                  onClick={() => setLocalPreview(null)}
+                  className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
                 >
-                  Auto-Slide: {autoSlide ? "On" : "Off"}
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 flex items-center justify-center my-3" onClick={(e) => e.stopPropagation()}>
+              {localPreview.kind === "video" ? (
+                <video
+                  key={localPreview.id}
+                  src={`${lanUrl}${localPreview.streamPath}?token=${lanToken}`}
+                  controls
+                  autoPlay
+                  className="max-h-[75vh] max-w-full rounded-2xl shadow-2xl"
+                >
+                  {localPreview.subtitles.map((sub) =>
+                    sub.id === activeSubId ? (
+                      <track
+                        key={sub.id}
+                        kind="subtitles"
+                        label={sub.label}
+                        srcLang={sub.lang}
+                        src={`${lanUrl}${sub.subPath}?token=${lanToken}`}
+                        default
+                      />
+                    ) : null
+                  )}
+                </video>
+              ) : localPreview.kind === "audio" ? (
+                <audio
+                  key={localPreview.id}
+                  src={`${lanUrl}${localPreview.streamPath}?token=${lanToken}`}
+                  controls
+                  autoPlay
+                  className="w-full max-w-md"
+                />
+              ) : (
+                <img
+                  src={`${lanUrl}${localPreview.streamPath}?token=${lanToken}`}
+                  alt={localPreview.name}
+                  className="max-h-[75vh] max-w-full rounded-2xl object-contain"
+                />
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Fullscreen / Theater Phone-to-PC Cast Stage (Portaled above drag header) */}
+      {castSession?.active &&
+        currentCastEntry &&
+        !castMinimized &&
+        createPortal(
+          <div className="no-drag fixed inset-0 z-[120] bg-[#050507]/96 backdrop-blur-2xl flex flex-col justify-between p-4 sm:p-6">
+            <div className="no-drag flex items-center justify-between gap-3 text-white">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 text-emerald-400 px-2.5 py-1 text-[11px] font-semibold shrink-0">
+                  <Sparkles className="w-3 h-3" /> Cast from {castSession.fromName}
+                </span>
+                <span className="text-sm font-semibold truncate">{currentCastEntry.title}</span>
+                {castSession.items.length > 1 && (
+                  <span className="text-xs text-zinc-400 shrink-0">
+                    ({castSession.index + 1} / {castSession.items.length})
+                  </span>
+                )}
+              </div>
+
+              <div className="no-drag flex items-center gap-2 shrink-0">
+                {castSession.mode === "slideshow" && (
+                  <button
+                    type="button"
+                    onClick={() => setAutoSlide((v) => !v)}
+                    className={`rounded-xl px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                      autoSlide ? "bg-emerald-500 text-zinc-950" : "bg-white/10 text-zinc-300"
+                    }`}
+                  >
+                    Auto-Slide: {autoSlide ? "On" : "Off"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextFs = !castSession.fullscreen;
+                    onCastStateChange({ ...castSession, fullscreen: nextFs });
+                    window.beamDesktop?.cinemaUpdateCastState({ fullscreen: nextFs });
+                  }}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  title="Toggle Fullscreen"
+                >
+                  {castSession.fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.beamDesktop?.cinemaUpdateCastState({ fullscreen: false });
+                    setCastMinimized(true);
+                  }}
+                  className="rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs text-zinc-200 cursor-pointer"
+                >
+                  Minimize
+                </button>
+                <button
+                  type="button"
+                  onClick={stopCast}
+                  className="rounded-xl bg-red-600 hover:bg-red-500 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  Stop Cast
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 flex items-center justify-center relative my-3">
+              {castSession.items.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevIdx =
+                      (castSession.index - 1 + castSession.items.length) % castSession.items.length;
+                    const updated = {
+                      ...castSession,
+                      index: prevIdx,
+                      title: castSession.items[prevIdx]?.title || castSession.title,
+                    };
+                    onCastStateChange(updated);
+                    window.beamDesktop?.cinemaUpdateCastState({ index: prevIdx, title: updated.title });
+                  }}
+                  className="absolute left-2 z-10 p-3 rounded-full bg-white/10 hover:bg-white/25 text-white cursor-pointer"
+                >
+                  <ChevronLeft className="w-5 h-5" />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  const nextFs = !castSession.fullscreen;
-                  onCastStateChange({ ...castSession, fullscreen: nextFs });
-                  window.beamDesktop?.cinemaUpdateCastState({ fullscreen: nextFs });
-                }}
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
-                title="Toggle Fullscreen"
-              >
-                {castSession.fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  window.beamDesktop?.cinemaUpdateCastState({ fullscreen: false });
-                  setCastMinimized(true);
-                }}
-                className="rounded-xl bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs text-zinc-200"
-              >
-                Minimize
-              </button>
-              <button
-                type="button"
-                onClick={stopCast}
-                className="rounded-xl bg-red-600 text-white px-3 py-1.5 text-xs font-semibold"
-              >
-                Stop Cast
-              </button>
-            </div>
-          </div>
 
-          <div className="flex-1 min-h-0 flex items-center justify-center relative my-3">
-            {castSession.items.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const prevIdx =
-                    (castSession.index - 1 + castSession.items.length) % castSession.items.length;
-                  const updated = {
-                    ...castSession,
-                    index: prevIdx,
-                    title: castSession.items[prevIdx]?.title || castSession.title,
-                  };
-                  onCastStateChange(updated);
-                  window.beamDesktop?.cinemaUpdateCastState({ index: prevIdx, title: updated.title });
-                }}
-                className="absolute left-2 z-10 p-3 rounded-full bg-white/10 hover:bg-white/25 text-white"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
-            )}
+              {currentCastEntry.kind === "video" ? (
+                <video
+                  ref={castVideoRef}
+                  key={currentCastEntry.mediaUrl}
+                  src={currentCastEntry.mediaUrl}
+                  autoPlay
+                  controls
+                  onPlay={() => {
+                    window.beamDesktop?.cinemaUpdateCastState({ playing: true });
+                  }}
+                  onPause={() => {
+                    window.beamDesktop?.cinemaUpdateCastState({ playing: false });
+                  }}
+                  onTimeUpdate={(e) => {
+                    const el = e.currentTarget;
+                    window.beamDesktop?.cinemaUpdateCastState({
+                      currentTime: el.currentTime,
+                      duration: Number.isFinite(el.duration) ? el.duration : 0,
+                      volume: el.volume,
+                      muted: el.muted,
+                    });
+                  }}
+                  onEnded={() => {
+                    if (castSession.items.length > 1) {
+                      const nextIdx = (castSession.index + 1) % castSession.items.length;
+                      const updated = {
+                        ...castSession,
+                        index: nextIdx,
+                        title: castSession.items[nextIdx]?.title || castSession.title,
+                      };
+                      onCastStateChange(updated);
+                      window.beamDesktop?.cinemaUpdateCastState({ index: nextIdx, title: updated.title });
+                    }
+                  }}
+                  className="max-h-[76vh] max-w-[92%] rounded-2xl shadow-2xl"
+                />
+              ) : (
+                <img
+                  key={currentCastEntry.mediaUrl}
+                  src={currentCastEntry.mediaUrl}
+                  alt={currentCastEntry.title}
+                  className="max-h-[76vh] max-w-[92%] rounded-2xl object-contain shadow-2xl"
+                />
+              )}
 
-            {currentCastEntry.kind === "video" ? (
-              <video
-                ref={castVideoRef}
-                key={currentCastEntry.mediaUrl}
-                src={currentCastEntry.mediaUrl}
-                autoPlay
-                controls
-                onPlay={() => {
-                  window.beamDesktop?.cinemaUpdateCastState({ playing: true });
-                }}
-                onPause={() => {
-                  window.beamDesktop?.cinemaUpdateCastState({ playing: false });
-                }}
-                onTimeUpdate={(e) => {
-                  const el = e.currentTarget;
-                  window.beamDesktop?.cinemaUpdateCastState({
-                    currentTime: el.currentTime,
-                    duration: Number.isFinite(el.duration) ? el.duration : 0,
-                    volume: el.volume,
-                    muted: el.muted,
-                  });
-                }}
-                onEnded={() => {
-                  if (castSession.items.length > 1) {
+              {castSession.items.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
                     const nextIdx = (castSession.index + 1) % castSession.items.length;
                     const updated = {
                       ...castSession,
@@ -548,55 +583,31 @@ export function CinemaPanel({
                     };
                     onCastStateChange(updated);
                     window.beamDesktop?.cinemaUpdateCastState({ index: nextIdx, title: updated.title });
-                  }
-                }}
-                className="max-h-[76vh] max-w-[92%] rounded-2xl shadow-2xl"
-              />
-            ) : (
-              <img
-                key={currentCastEntry.mediaUrl}
-                src={currentCastEntry.mediaUrl}
-                alt={currentCastEntry.title}
-                className="max-h-[76vh] max-w-[92%] rounded-2xl object-contain shadow-2xl"
-              />
-            )}
-
-            {castSession.items.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const nextIdx = (castSession.index + 1) % castSession.items.length;
-                  const updated = {
-                    ...castSession,
-                    index: nextIdx,
-                    title: castSession.items[nextIdx]?.title || castSession.title,
-                  };
-                  onCastStateChange(updated);
-                  window.beamDesktop?.cinemaUpdateCastState({ index: nextIdx, title: updated.title });
-                }}
-                className="absolute right-2 z-10 p-3 rounded-full bg-white/10 hover:bg-white/25 text-white"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between text-xs text-zinc-400">
-            <div className="flex items-center gap-2">
-              {castSession.playing ? <Pause className="w-3.5 h-3.5 text-emerald-400" /> : <Play className="w-3.5 h-3.5" />}
-              <span>
-                {currentCastEntry.kind === "video"
-                  ? `${fmtClock(castSession.currentTime)} / ${fmtClock(castSession.duration)}`
-                  : `Slide ${castSession.index + 1} of ${castSession.items.length}`}
-              </span>
+                  }}
+                  className="absolute right-2 z-10 p-3 rounded-full bg-white/10 hover:bg-white/25 text-white cursor-pointer"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
             </div>
-            <div className="flex items-center gap-2">
-              {castSession.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-              <span>Control directly from your Phone Remote</span>
+
+            <div className="flex items-center justify-between text-xs text-zinc-400">
+              <div className="flex items-center gap-2">
+                {castSession.playing ? <Pause className="w-3.5 h-3.5 text-emerald-400" /> : <Play className="w-3.5 h-3.5" />}
+                <span>
+                  {currentCastEntry.kind === "video"
+                    ? `${fmtClock(castSession.currentTime)} / ${fmtClock(castSession.duration)}`
+                    : `Slide ${castSession.index + 1} of ${castSession.items.length}`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {castSession.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                <span>Control directly from your Phone Remote</span>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
