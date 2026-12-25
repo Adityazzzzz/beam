@@ -85,6 +85,20 @@ export interface CinemaCastState {
   updatedAt: number;
 }
 
+export interface DeckMacroTile {
+  id: string;
+  label: string;
+  kind: "app" | "script" | "hotkey";
+  command: string;
+  color?: string;
+}
+
+export interface DeckStatePayload {
+  enabled: boolean;
+  lastAction: string;
+  macros: DeckMacroTile[];
+}
+
 export interface BeamDesktopAPI {
   getLanInfo: () => Promise<{ lanUrl: string; lanToken: string; downloadsDir: string }>;
   updateIdentity: (identity: {
@@ -128,6 +142,12 @@ export interface BeamDesktopAPI {
   onCinemaCastCommand: (
     cb: (cmd: { action: string; value?: number; state: CinemaCastState }) => void
   ) => () => void;
+  deckGetState: () => Promise<DeckStatePayload | null>;
+  deckSetEnabled: (enabled: boolean) => Promise<DeckStatePayload | null>;
+  deckAddMacro: (tile: Omit<DeckMacroTile, "id">) => Promise<DeckMacroTile[] | null>;
+  deckRemoveMacro: (id: string) => Promise<DeckMacroTile[] | null>;
+  deckTestMacro: (id: string) => Promise<boolean>;
+  onDeckActivity: (cb: (state: DeckStatePayload) => void) => () => void;
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => () => void;
   onTransferProgress: (cb: (item: DesktopTransferEvent) => void) => () => void;
   onIncomingPrompt: (cb: (prompt: DesktopIncomingPrompt) => void) => () => void;
