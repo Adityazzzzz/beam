@@ -28,6 +28,7 @@ import {
   Clapperboard,
   Copy,
   FolderOpen,
+  Gamepad2,
   Globe,
   HardDrive,
   Laptop,
@@ -49,10 +50,11 @@ import {
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { CinemaPanel } from "./components/CinemaPanel";
+import { RemoteDeckPanel } from "./components/RemoteDeckPanel";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import type { CinemaCastState, DesktopIncomingPrompt, LanPeerBeacon } from "./types";
 
-type HubTab = "drop" | "transfers" | "cinema";
+type HubTab = "drop" | "transfers" | "cinema" | "remote";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -559,6 +561,7 @@ export default function App() {
             { id: "drop" as HubTab, label: "Drop", badge: mergedPeers.length, Icon: Radio },
             { id: "transfers" as HubTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
             { id: "cinema" as HubTab, label: "Stream", badge: castSession?.active ? 1 : 0, Icon: Clapperboard },
+            { id: "remote" as HubTab, label: "Remote", badge: 0, Icon: Gamepad2 },
           ].map(({ id, label, badge, Icon }) => {
             const active = tab === id;
             return (
@@ -930,6 +933,8 @@ export default function App() {
             onCastStateChange={setCastSession}
           />
         )}
+
+        {tab === "remote" && <RemoteDeckPanel />}
       </main>
 
       {/* Wi-Fi QR Drop Modal */}
