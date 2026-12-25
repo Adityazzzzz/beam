@@ -123,7 +123,7 @@ export default function App() {
     }
   });
 
-  const [lanInfo, setLanInfo] = useState<{ lanUrl: string; lanToken: string } | null>(null);
+  const [lanInfo, setLanInfo] = useState<{ lanUrl: string; loopbackUrl?: string; lanToken: string } | null>(null);
   const [cloudPeers, setCloudPeers] = useState<PeerDevice[]>([]);
   const [lanPeers, setLanPeers] = useState<LanPeerEvent[]>([]);
   const [purgeDays, setPurgeDays] = useState<TrashPurgeDays>(() => loadPurgeDays());
@@ -889,7 +889,13 @@ export default function App() {
           )}
 
           {tab === "cinema" && (
-            <CinemaPanel profileName={profile.name} peers={mergedPeers} transfers={transfers} />
+            <CinemaPanel
+              profileName={profile.name}
+              peers={mergedPeers}
+              transfers={transfers}
+              loopbackUrl={lanInfo?.loopbackUrl || ""}
+              localToken={lanInfo?.lanToken || ""}
+            />
           )}
         </main>
       </div>
