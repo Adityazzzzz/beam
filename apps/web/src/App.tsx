@@ -30,6 +30,7 @@ import {
   Moon,
   QrCode,
   Radio,
+  ScanLine,
   Settings,
   Smartphone,
   Sun,
@@ -41,11 +42,12 @@ import { BeamLogo } from "./components/BeamLogo";
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { CinemaPanel } from "./components/CinemaPanel";
+import { LensPanel } from "./components/LensPanel";
 import { QrDropModal } from "./components/QrDropModal";
 import { RemoteDeckPanel } from "./components/RemoteDeckPanel";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 
-type WebTab = "drop" | "transfers" | "cinema" | "remote";
+type WebTab = "drop" | "transfers" | "cinema" | "remote" | "lens";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -602,6 +604,7 @@ export default function App() {
               { id: "transfers" as WebTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
               { id: "cinema" as WebTab, label: "Stream", badge: 0, Icon: Clapperboard },
               { id: "remote" as WebTab, label: "Remote", badge: 0, Icon: Gamepad2 },
+              { id: "lens" as WebTab, label: "Lens", badge: 0, Icon: ScanLine },
             ].map(({ id, label, badge, Icon }) => {
               const active = tab === id;
               return (
@@ -837,6 +840,8 @@ export default function App() {
         {tab === "cinema" && <CinemaPanel peers={peers} />}
 
         {tab === "remote" && <RemoteDeckPanel peers={peers} />}
+
+        {tab === "lens" && <LensPanel peers={peers} />}
       </main>
 
       {showQr && <QrDropModal roomCode={profile.roomCode} onClose={() => setShowQr(false)} />}
