@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import gsap from "gsap";
 import {
   BeamSignalingClient,
@@ -163,6 +164,41 @@ export default function App() {
     localStorage.setItem(THEME_KEY, dark ? "1" : "0");
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+
+  const toggleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = rect.left + rect.width * 0.5;
+    const y = rect.top + rect.height * 0.5;
+    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+    if (!doc.startViewTransition) {
+      setDark((d) => !d);
+      return;
+    }
+    const transition = doc.startViewTransition(() => {
+      flushSync(() => {
+        setDark((d) => {
+          const next = !d;
+          document.documentElement.classList.toggle("dark", next);
+          return next;
+        });
+      });
+    });
+    void transition.ready.then(() => {
+      document.documentElement.animate(
+        {
+          clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`],
+        },
+        {
+          duration: 380,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          pseudoElement: "::view-transition-new(root)",
+        }
+      );
+    });
+  };
 
   useEffect(() => {
     localStorage.setItem(PURGE_KEY, String(purgeDays));
@@ -572,8 +608,8 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setDark((d) => !d)}
-              className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+              onClick={toggleTheme}
+              className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 active:scale-90 transition"
               aria-label="Toggle theme"
             >
               {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
