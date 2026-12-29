@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import gsap from "gsap";
 import { formatBytes } from "@beam/core";
 import {
   ChevronLeft,
@@ -60,6 +61,19 @@ export function CinemaPanel({
   const [autoSlide, setAutoSlide] = useState(true);
 
   const castVideoRef = useRef<HTMLVideoElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const cards = el.querySelectorAll(".beam-stagger-card");
+    if (cards.length === 0) return;
+    gsap.fromTo(
+      cards,
+      { y: 14, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.42, stagger: 0.045, ease: "power3.out", clearProps: "transform,opacity" }
+    );
+  }, []);
 
   const refreshLibrary = async () => {
     if (!window.beamDesktop?.cinemaGetLibrary) return;
@@ -165,9 +179,9 @@ export function CinemaPanel({
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-4">
+    <div ref={panelRef} className="max-w-5xl mx-auto space-y-4">
       {/* Header Studio Card */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
             <Clapperboard className="w-3 h-3" />
@@ -203,7 +217,7 @@ export function CinemaPanel({
       </div>
 
       {/* Shared Cinema Folders */}
-      <div className="rounded-3xl border border-zinc-200/80 dark:border-white/10 bg-white/75 dark:bg-zinc-900/60 backdrop-blur-xl p-4 space-y-2.5">
+      <div className="beam-surface beam-stagger-card rounded-3xl p-4 space-y-2.5">
         <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
           <span>Streamed PC Folders ({library.folders.length})</span>
           <span>
@@ -318,7 +332,7 @@ export function CinemaPanel({
                   setLocalPreview(item);
                   setActiveSubId(item.subtitles[0]?.id || "");
                 }}
-                className="group rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 overflow-hidden cursor-pointer hover:-translate-y-0.5 hover:shadow-xl transition"
+                className="beam-surface beam-stagger-card group rounded-3xl overflow-hidden cursor-pointer hover:-translate-y-1 transition duration-300"
               >
                 <div className="aspect-[16/10] relative bg-zinc-950 flex items-center justify-center overflow-hidden">
                   {thumb ? (
