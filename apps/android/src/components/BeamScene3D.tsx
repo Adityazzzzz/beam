@@ -11,7 +11,27 @@ interface BeamScene3DProps {
 export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScene3DProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const speedBoostRef = useRef(1);
-  speedBoostRef.current = activeStreams > 0 ? 2.5 : peerCount > 0 ? 1.35 : 1;
+  speedBoostRef.current = activeStreams > 0 ? 2.6 : peerCount > 0 ? 1.35 : 1;
+
+  const matsRef = useRef<{
+    coreMat: THREE.MeshBasicMaterial;
+    ring1Mat: THREE.MeshBasicMaterial;
+    ring2Mat: THREE.MeshBasicMaterial;
+    pMat: THREE.PointsMaterial;
+  } | null>(null);
+
+  useEffect(() => {
+    const mats = matsRef.current;
+    if (!mats) return;
+    mats.coreMat.color.setHex(dark ? 0x10b981 : 0x059669);
+    mats.coreMat.opacity = dark ? 0.24 : 0.16;
+    mats.ring1Mat.color.setHex(dark ? 0x34d399 : 0x10b981);
+    mats.ring1Mat.opacity = dark ? 0.28 : 0.2;
+    mats.ring2Mat.color.setHex(dark ? 0x38bdf8 : 0x0284c7);
+    mats.ring2Mat.opacity = dark ? 0.18 : 0.14;
+    mats.pMat.color.setHex(dark ? 0xa7f3d0 : 0x059669);
+    mats.pMat.opacity = dark ? 0.45 : 0.35;
+  }, [dark]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -26,7 +46,7 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(48, el.clientWidth / Math.max(1, el.clientHeight), 0.1, 100);
-    camera.position.z = 9;
+    camera.position.z = 8.5;
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(el.clientWidth, Math.max(1, el.clientHeight));
@@ -34,7 +54,7 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     el.appendChild(renderer.domElement);
 
     const group = new THREE.Group();
-    group.position.set(0.8, 0.6, -1.5);
+    group.position.set(1.4, 0.5, -1);
     scene.add(group);
 
     const coreGeo = new THREE.IcosahedronGeometry(1.15, 1);
@@ -42,37 +62,39 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
       color: dark ? 0x10b981 : 0x059669,
       wireframe: true,
       transparent: true,
-      opacity: dark ? 0.2 : 0.14,
+      opacity: dark ? 0.24 : 0.16,
     });
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     group.add(coreMesh);
 
-    const ring1Geo = new THREE.TorusGeometry(2.3, 0.018, 10, 72);
+    const ring1Geo = new THREE.TorusGeometry(2.35, 0.018, 12, 80);
     const ring1Mat = new THREE.MeshBasicMaterial({
       color: dark ? 0x34d399 : 0x10b981,
       transparent: true,
-      opacity: dark ? 0.24 : 0.18,
+      opacity: dark ? 0.28 : 0.2,
     });
     const ring1 = new THREE.Mesh(ring1Geo, ring1Mat);
     ring1.rotation.x = Math.PI / 2.6;
+    ring1.rotation.y = 0.4;
     group.add(ring1);
 
-    const ring2Geo = new THREE.TorusGeometry(3.1, 0.012, 10, 84);
+    const ring2Geo = new THREE.TorusGeometry(3.2, 0.012, 12, 96);
     const ring2Mat = new THREE.MeshBasicMaterial({
       color: dark ? 0x38bdf8 : 0x0284c7,
       transparent: true,
-      opacity: dark ? 0.16 : 0.12,
+      opacity: dark ? 0.18 : 0.14,
     });
     const ring2 = new THREE.Mesh(ring2Geo, ring2Mat);
     ring2.rotation.x = -Math.PI / 3.2;
+    ring2.rotation.z = 0.6;
     group.add(ring2);
 
-    const count = 80;
+    const count = 90;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i += 1) {
       positions[i * 3] = (Math.random() - 0.5) * 14;
       positions[i * 3 + 1] = (Math.random() - 0.5) * 12;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 6 - 1;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 8 - 1;
     }
     const pGeo = new THREE.BufferGeometry();
     pGeo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -80,21 +102,30 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
       color: dark ? 0xa7f3d0 : 0x059669,
       size: 0.06,
       transparent: true,
-      opacity: dark ? 0.4 : 0.3,
+      opacity: dark ? 0.45 : 0.35,
     });
     const particles = new THREE.Points(pGeo, pMat);
     scene.add(particles);
 
-    gsap.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 1.0, ease: "power2.out" });
+    matsRef.current = { coreMat, ring1Mat, ring2Mat, pMat };
+
+    gsap.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.9, ease: "power2.out" });
     const breathTween = gsap.to(group.scale, {
-      x: 1.06,
-      y: 1.06,
-      z: 1.06,
-      duration: 3.6,
+      x: 1.07,
+      y: 1.07,
+      z: 1.07,
+      duration: 3.4,
       repeat: -1,
       yoyo: true,
       ease: "sine.inOut",
     });
+
+    const pointer = { x: 0, y: 0 };
+    const onPointerMove = (e: PointerEvent) => {
+      pointer.x = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+      pointer.y = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
 
     const onResize = () => {
       if (!el || !renderer) return;
@@ -113,11 +144,15 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
       last = now;
       const mult = speedBoostRef.current;
 
-      coreMesh.rotation.y += dt * 0.25 * mult;
-      coreMesh.rotation.x += dt * 0.12 * mult;
-      ring1.rotation.z += dt * 0.2 * mult;
-      ring2.rotation.z -= dt * 0.14 * mult;
-      particles.rotation.y += dt * 0.035 * mult;
+      coreMesh.rotation.y += dt * 0.28 * mult;
+      coreMesh.rotation.x += dt * 0.14 * mult;
+      ring1.rotation.z += dt * 0.22 * mult;
+      ring2.rotation.z -= dt * 0.16 * mult;
+      particles.rotation.y += dt * 0.04 * mult;
+
+      camera.position.x += (pointer.x * 0.45 - camera.position.x) * 0.04;
+      camera.position.y += (-pointer.y * 0.35 - camera.position.y) * 0.04;
+      camera.lookAt(0, 0, 0);
 
       renderer?.render(scene, camera);
       rafId = requestAnimationFrame(tick);
@@ -125,8 +160,10 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     rafId = requestAnimationFrame(tick);
 
     return () => {
+      matsRef.current = null;
       cancelAnimationFrame(rafId);
       breathTween.kill();
+      window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("resize", onResize);
       coreGeo.dispose();
       coreMat.dispose();
@@ -138,7 +175,8 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
       pMat.dispose();
       renderer?.dispose();
     };
-  }, [dark]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div
