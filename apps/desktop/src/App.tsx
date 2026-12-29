@@ -36,6 +36,7 @@ import {
   Moon,
   QrCode,
   Radio,
+  ScanLine,
   Settings,
   Shield,
   ShieldCheck,
@@ -50,11 +51,12 @@ import {
 import { BeamMascot3D } from "./components/BeamMascot3D";
 import { BeamScene3D } from "./components/BeamScene3D";
 import { CinemaPanel } from "./components/CinemaPanel";
+import { LensPanel } from "./components/LensPanel";
 import { RemoteDeckPanel } from "./components/RemoteDeckPanel";
 import { TransferHistoryPanel } from "./components/TransferHistoryPanel";
 import type { CinemaCastState, DesktopIncomingPrompt, LanPeerBeacon } from "./types";
 
-type HubTab = "drop" | "transfers" | "cinema" | "remote";
+type HubTab = "drop" | "transfers" | "cinema" | "remote" | "lens";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || "";
 const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || "";
@@ -141,6 +143,7 @@ export default function App() {
   const [dragPeerId, setDragPeerId] = useState<string | null>(null);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [castSession, setCastSession] = useState<CinemaCastState | null>(null);
+  const [lensCamActive, setLensCamActive] = useState(false);
 
   const signalingRef = useRef<BeamSignalingClient | null>(null);
   const dropStageRef = useRef<HTMLDivElement | null>(null);
@@ -221,12 +224,16 @@ export default function App() {
     void window.beamDesktop?.cinemaGetCastState().then((s) => {
       if (s?.active) setCastSession(s);
     });
+    const offLens = window.beamDesktop?.onLensUpdate((s) => {
+      setLensCamActive(Boolean(s?.camActive));
+    });
 
     return () => {
       offLanPeers?.();
       offProgress?.();
       offPrompt?.();
       offCast?.();
+      offLens?.();
       sig.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -562,6 +569,7 @@ export default function App() {
             { id: "transfers" as HubTab, label: "Transfers", badge: activeTransfers.length, Icon: Activity },
             { id: "cinema" as HubTab, label: "Stream", badge: castSession?.active ? 1 : 0, Icon: Clapperboard },
             { id: "remote" as HubTab, label: "Remote", badge: 0, Icon: Gamepad2 },
+            { id: "lens" as HubTab, label: "Lens", badge: lensCamActive ? 1 : 0, Icon: ScanLine },
           ].map(({ id, label, badge, Icon }) => {
             const active = tab === id;
             return (
@@ -935,6 +943,10 @@ export default function App() {
         )}
 
         {tab === "remote" && <RemoteDeckPanel />}
+
+        {tab === "lens" && (
+          <LensPanel lanUrl={lanInfo?.lanUrl || ""} lanToken={lanInfo?.lanToken || ""} />
+        )}
       </main>
 
       {/* Wi-Fi QR Drop Modal */}
