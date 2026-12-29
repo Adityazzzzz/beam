@@ -64,6 +64,7 @@ function openLensPopoutWindow() {
     minHeight: 220,
     alwaysOnTop: true,
     frame: false,
+    icon: getAppIcon(),
     backgroundColor: "#050507",
     webPreferences: {
       contextIsolation: true,
@@ -453,15 +454,17 @@ function uniqueDestPath(dir: string, fileName: string): string {
   return candidate;
 }
 
+function getAppIcon() {
+  const p = path.join(__dirname, "../build/icon.png");
+  return fs.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+}
+
 function createTrayIcon() {
-  const svg = `<svg width="32" height="32" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
-    <rect width="32" height="32" rx="8" fill="#09090b"/>
-    <path d="M9 21.5L22.5 9.5M22.5 9.5H14M22.5 9.5V18" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-    <circle cx="9.5" cy="21" r="2.3" fill="#ffffff"/>
-  </svg>`;
-  return nativeImage.createFromDataURL(
-    `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`
-  );
+  const trayPath = path.join(__dirname, "../build/tray.png");
+  if (fs.existsSync(trayPath)) {
+    return nativeImage.createFromPath(trayPath);
+  }
+  return getAppIcon().resize({ width: 32, height: 32 });
 }
 
 function isKnownSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
@@ -485,6 +488,7 @@ function createMainWindow() {
     minWidth: 680,
     minHeight: 500,
     frame: false,
+    icon: getAppIcon(),
     backgroundColor: "#09090b",
     show: true,
     webPreferences: {
