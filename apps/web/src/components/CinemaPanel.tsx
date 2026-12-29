@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import gsap from "gsap";
 import { formatBytes, type PeerDevice } from "@beam/core";
 import { Clapperboard, Film, Image as ImageIcon, Play, UploadCloud, X } from "lucide-react";
 
@@ -17,6 +18,20 @@ interface CinemaPanelProps {
 export function CinemaPanel({ peers }: CinemaPanelProps) {
   const [localFiles, setLocalFiles] = useState<WebLocalMedia[]>([]);
   const [previewItem, setPreviewItem] = useState<WebLocalMedia | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const cards = el.querySelectorAll(".beam-stagger-card");
+    if (cards.length > 0) {
+      gsap.fromTo(
+        cards,
+        { y: 12, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.36, stagger: 0.04, ease: "power3.out", clearProps: "transform,opacity" }
+      );
+    }
+  }, [localFiles.length]);
 
   const lanPeers = useMemo(() => peers.filter((p) => Boolean(p.lanUrl)), [peers]);
 
@@ -39,8 +54,8 @@ export function CinemaPanel({ peers }: CinemaPanelProps) {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+    <div ref={panelRef} className="space-y-4">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
             <Clapperboard className="w-3 h-3" />
@@ -84,7 +99,7 @@ export function CinemaPanel({ peers }: CinemaPanelProps) {
               key={item.id}
               type="button"
               onClick={() => setPreviewItem(item)}
-              className="text-left group rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 overflow-hidden shadow-sm hover:-translate-y-0.5 transition"
+              className="beam-surface beam-stagger-card text-left group rounded-3xl overflow-hidden hover:-translate-y-0.5 transition"
             >
               <div className="aspect-[16/10] bg-zinc-950 relative flex items-center justify-center overflow-hidden">
                 {item.kind === "image" ? (
