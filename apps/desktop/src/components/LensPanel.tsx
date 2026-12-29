@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import gsap from "gsap";
 import { formatBytes } from "@beam/core";
 import {
   Camera,
@@ -31,6 +32,19 @@ export function LensPanel({ lanUrl, lanToken }: LensPanelProps) {
   const [rotation, setRotation] = useState(0);
   const [mirrored, setMirrored] = useState(false);
   const [snapNote, setSnapNote] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const cards = el.querySelectorAll(".beam-stagger-card");
+    if (cards.length === 0) return;
+    gsap.fromTo(
+      cards,
+      { y: 12, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.38, stagger: 0.045, ease: "power3.out", clearProps: "transform,opacity" }
+    );
+  }, [state.scans.length]);
 
   useEffect(() => {
     void window.beamDesktop?.lensGetState().then((s) => {
@@ -61,9 +75,9 @@ export function LensPanel({ lanUrl, lanToken }: LensPanelProps) {
     lanUrl && lanToken ? `http://127.0.0.1:${new URL(lanUrl).port || 4848}/beam-lens/mjpeg?token=${encodeURIComponent(lanToken)}` : "";
 
   return (
-    <div className="max-w-5xl mx-auto space-y-4">
+    <div ref={panelRef} className="max-w-5xl mx-auto space-y-4">
       {/* Header Studio Card */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
             <ScanLine className="w-3 h-3" />
@@ -111,7 +125,7 @@ export function LensPanel({ lanUrl, lanToken }: LensPanelProps) {
       )}
 
       {/* Live Phone Camera Stage */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 backdrop-blur-xl p-5 space-y-3">
+      <div className="beam-surface beam-stagger-card rounded-3xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             {state.camActive ? (
@@ -161,6 +175,11 @@ export function LensPanel({ lanUrl, lanToken }: LensPanelProps) {
         </div>
 
         <div className="aspect-video max-h-[380px] w-full rounded-2xl bg-zinc-950 border border-white/10 overflow-hidden flex items-center justify-center relative">
+          {/* Corner Viewfinder Reticles */}
+          <span className="pointer-events-none absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-emerald-400/65 rounded-tl-md" />
+          <span className="pointer-events-none absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-emerald-400/65 rounded-tr-md" />
+          <span className="pointer-events-none absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-emerald-400/65 rounded-bl-md" />
+          <span className="pointer-events-none absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-emerald-400/65 rounded-br-md" />
           {state.camActive && mjpegUrl ? (
             <img
               src={mjpegUrl}
@@ -198,7 +217,7 @@ export function LensPanel({ lanUrl, lanToken }: LensPanelProps) {
             {state.scans.map((s) => (
               <div
                 key={s.id}
-                className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 p-4 flex flex-col justify-between gap-3"
+                className="beam-surface beam-stagger-card rounded-3xl p-4 flex flex-col justify-between gap-3 hover:-translate-y-0.5 transition duration-300"
               >
                 <div className="flex items-start gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
