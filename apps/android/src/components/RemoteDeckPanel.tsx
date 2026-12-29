@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import gsap from "gsap";
 import type { PeerDevice } from "../lib/beamCore";
 import { saveNativeBase64File, sendNativeDeckUdp } from "../lib/nativeBridge";
 import {
@@ -102,6 +103,22 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
   });
 
   const scrollRailLastYRef = useRef<number | null>(null);
+  const trackpadRef = useRef<HTMLDivElement | null>(null);
+  const [touchSpot, setTouchSpot] = useState<{ x: number; y: number; active: boolean }>({
+    x: 50,
+    y: 50,
+    active: false,
+  });
+
+  const updateTouchSpot = (clientX: number, clientY: number, active: boolean) => {
+    const rect = trackpadRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    setTouchSpot({
+      x: Math.max(8, Math.min(92, ((clientX - rect.left) / rect.width) * 100)),
+      y: Math.max(8, Math.min(92, ((clientY - rect.top) / rect.height) * 100)),
+      active,
+    });
+  };
 
   const pcHost = useMemo(() => getHostFromLanUrl(targetPeer?.lanUrl), [targetPeer?.lanUrl]);
 
@@ -222,9 +239,23 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
     Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
 
   return (
-    <div className="space-y-3.5">
+    <div
+      ref={(el) => {
+        if (!el || el.dataset.animTab === subTab) return;
+        el.dataset.animTab = subTab;
+        const cards = el.querySelectorAll(".beam-stagger-card");
+        if (cards.length > 0) {
+          gsap.fromTo(
+            cards,
+            { y: 12, opacity: 0 },
+            { y: 0, opacity: 1, duration: 0.34, stagger: 0.038, ease: "power3.out", clearProps: "transform,opacity" }
+          );
+        }
+      }}
+      className="space-y-3.5"
+    >
       {/* Header + Target PC Strip */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-4 space-y-3 shadow-sm">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
@@ -424,12 +455,14 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
           {/* Glass Precision Trackpad + Right-Edge Scroll Rail */}
           <div className="flex gap-2">
             <div
+              ref={trackpadRef}
               onTouchStart={(e) => {
                 const ts = touchStateRef.current;
                 const now = Date.now();
                 ts.fingers = e.touches.length;
                 ts.moved = false;
                 ts.startTime = now;
+                if (e.touches[0]) updateTouchSpot(e.touches[0].clientX, e.touches[0].clientY, true);
                 if (e.touches.length === 1) {
                   const t = e.touches[0];
                   ts.lastX = t.clientX;
@@ -453,6 +486,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
               }}
               onTouchMove={(e) => {
                 const ts = touchStateRef.current;
+                if (e.touches[0]) updateTouchSpot(e.touches[0].clientX, e.touches[0].clientY, true);
                 if (e.touches.length === 1 && ts.fingers === 1) {
                   const t = e.touches[0];
                   const rawDx = t.clientX - ts.lastX;
@@ -495,6 +529,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
               onTouchEnd={(e) => {
                 const ts = touchStateRef.current;
                 const elapsed = Date.now() - ts.startTime;
+                if (e.touches.length === 0) setTouchSpot((prev) => ({ ...prev, active: false }));
                 if (ts.dragging && e.touches.length === 0) {
                   ts.dragging = false;
                   sendUdp({ type: "mouse", button: "left", down: false });
@@ -513,13 +548,22 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                 ts.fingers = e.touches.length;
               }}
               style={{ touchAction: "none" }}
-              className="flex-1 h-64 sm:h-72 rounded-3xl border border-zinc-200/90 dark:border-white/15 bg-gradient-to-br from-white/85 via-zinc-50/80 to-emerald-500/[0.06] dark:from-zinc-900/90 dark:via-zinc-950/90 dark:to-emerald-500/[0.08] backdrop-blur-xl relative flex flex-col items-center justify-center p-4 text-center select-none shadow-inner"
+              className="beam-surface beam-trackpad-grid beam-stagger-card flex-1 h-64 sm:h-72 rounded-3xl relative overflow-hidden flex flex-col items-center justify-center p-4 text-center select-none"
             >
-              <MousePointerClick className="w-6 h-6 text-emerald-500/50 mb-1.5" />
-              <div className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+              <div
+                aria-hidden
+                className="pointer-events-none absolute w-40 h-40 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-400/20 blur-2xl transition-opacity duration-200"
+                style={{
+                  left: `${touchSpot.x}%`,
+                  top: `${touchSpot.y}%`,
+                  opacity: touchSpot.active ? 1 : 0,
+                }}
+              />
+              <MousePointerClick className="w-6 h-6 text-emerald-500/60 mb-1.5 relative z-10" />
+              <div className="text-xs font-semibold text-zinc-600 dark:text-zinc-300 relative z-10">
                 Precision Wi-Fi Trackpad
               </div>
-              <div className="text-[10px] text-zinc-500 mt-1 max-w-[210px] leading-relaxed">
+              <div className="text-[10px] text-zinc-500 mt-1 max-w-[210px] leading-relaxed relative z-10">
                 1-finger move &amp; tap &bull; 2-finger scroll, pinch-zoom &amp; right-tap
               </div>
             </div>
@@ -540,7 +584,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                 scrollRailLastYRef.current = null;
               }}
               style={{ touchAction: "none" }}
-              className="w-11 h-64 sm:h-72 rounded-3xl border border-zinc-200/90 dark:border-white/15 bg-white/75 dark:bg-zinc-900/80 backdrop-blur-md flex flex-col items-center justify-between py-4 text-zinc-400 select-none"
+              className="beam-surface beam-stagger-card w-11 h-64 sm:h-72 rounded-3xl flex flex-col items-center justify-between py-4 text-zinc-400 select-none"
               title="One-thumb scroll rail"
             >
               <ArrowUp className="w-3.5 h-3.5" />
@@ -559,7 +603,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                 buzz(8);
                 sendUdp({ type: "click", button: "left" });
               }}
-              className="col-span-2 py-3.5 rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white/85 dark:bg-zinc-900/80 text-xs font-semibold active:scale-95 transition"
+              className="beam-surface col-span-2 py-3.5 rounded-2xl text-xs font-semibold active:scale-95 transition"
             >
               Left Click
             </button>
@@ -569,7 +613,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                 buzz(8);
                 sendUdp({ type: "click", button: "dbl" });
               }}
-              className="col-span-1 py-3.5 rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white/85 dark:bg-zinc-900/80 text-[11px] font-semibold active:scale-95 transition"
+              className="beam-surface col-span-1 py-3.5 rounded-2xl text-[11px] font-semibold active:scale-95 transition"
             >
               2x
             </button>
@@ -579,7 +623,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                 buzz(10);
                 sendUdp({ type: "click", button: "right" });
               }}
-              className="col-span-2 py-3.5 rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white/85 dark:bg-zinc-900/80 text-xs font-semibold active:scale-95 transition"
+              className="beam-surface col-span-2 py-3.5 rounded-2xl text-xs font-semibold active:scale-95 transition"
             >
               Right Click
             </button>
@@ -591,7 +635,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
       {subTab === "media" && (
         <div className="space-y-3.5">
           {/* Spotify / YouTube / VLC Media Deck */}
-          <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 backdrop-blur-xl p-5 space-y-4">
+          <div className="beam-surface beam-stagger-card rounded-3xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="text-xs font-bold uppercase tracking-wider text-zinc-500">
                 Spotify / YouTube / VLC Media Deck
@@ -700,7 +744,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
           </div>
 
           {/* PPT Presentation Slide Clicker */}
-          <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 backdrop-blur-xl p-5 space-y-3">
+          <div className="beam-surface beam-stagger-card rounded-3xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-zinc-500">
                 <Presentation className="w-3.5 h-3.5 text-emerald-500" />
@@ -788,7 +832,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                 void sendHttpAction({ type: "power", mode: "lock" });
                 flashNote("PC Locked");
               }}
-              className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 p-3.5 flex flex-col items-center justify-center gap-1.5 text-center disabled:opacity-45 active:scale-95 transition"
+              className="beam-surface beam-stagger-card rounded-3xl p-3.5 flex flex-col items-center justify-center gap-1.5 text-center disabled:opacity-45 active:scale-95 transition"
             >
               <Lock className="w-5 h-5 text-sky-500" />
               <span className="text-[11px] font-bold">Lock PC</span>
@@ -803,7 +847,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                   void sendHttpAction({ type: "power", mode: "sleep" });
                   flashNote("Sleep command sent");
                 }}
-                className="rounded-3xl bg-red-600 text-white p-3.5 flex flex-col items-center justify-center gap-1.5 text-center active:scale-95 transition"
+                className="beam-stagger-card rounded-3xl bg-red-600 text-white p-3.5 flex flex-col items-center justify-center gap-1.5 text-center active:scale-95 transition"
               >
                 <Moon className="w-5 h-5" />
                 <span className="text-[11px] font-bold">Tap to Sleep!</span>
@@ -816,7 +860,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                   setConfirmSleep(true);
                   window.setTimeout(() => setConfirmSleep(false), 3500);
                 }}
-                className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 p-3.5 flex flex-col items-center justify-center gap-1.5 text-center disabled:opacity-45 active:scale-95 transition"
+                className="beam-surface beam-stagger-card rounded-3xl p-3.5 flex flex-col items-center justify-center gap-1.5 text-center disabled:opacity-45 active:scale-95 transition"
               >
                 <Moon className="w-5 h-5 text-violet-500" />
                 <span className="text-[11px] font-bold">Sleep PC</span>
@@ -855,7 +899,7 @@ export function RemoteDeckPanel({ peers }: RemoteDeckPanelProps) {
                       void sendHttpAction({ type: "macro", id: m.id });
                       flashNote(`Launched ${m.label}`);
                     }}
-                    className="text-left rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 p-4 flex flex-col justify-between gap-2.5 active:scale-95 transition disabled:opacity-45"
+                    className="beam-surface beam-stagger-card text-left rounded-3xl p-4 flex flex-col justify-between gap-2.5 active:scale-95 transition disabled:opacity-45"
                   >
                     <div className="w-9 h-9 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center">
                       {m.kind === "script" ? (
