@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import gsap from "gsap";
 import { Download, FilePlus2, ScanLine, Trash2, UploadCloud } from "lucide-react";
 import { formatBytes, type PeerDevice } from "@beam/core";
 import {
@@ -26,6 +27,20 @@ interface LensPanelProps {
 export function LensPanel({ peers }: LensPanelProps) {
   const [pages, setPages] = useState<WebScannedPage[]>([]);
   const [busy, setBusy] = useState(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const cards = el.querySelectorAll(".beam-stagger-card");
+    if (cards.length > 0) {
+      gsap.fromTo(
+        cards,
+        { y: 12, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.36, stagger: 0.04, ease: "power3.out", clearProps: "transform,opacity" }
+      );
+    }
+  }, [pages.length]);
 
   const lanCount = peers.filter((p) => Boolean(p.lanUrl)).length;
 
@@ -77,8 +92,8 @@ export function LensPanel({ peers }: LensPanelProps) {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+    <div ref={panelRef} className="space-y-4">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
             <ScanLine className="w-3 h-3" />
@@ -131,7 +146,7 @@ export function LensPanel({ peers }: LensPanelProps) {
             {pages.map((p, idx) => (
               <div
                 key={p.id}
-                className="rounded-3xl border border-zinc-200 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 overflow-hidden"
+                className="beam-surface beam-stagger-card rounded-3xl overflow-hidden hover:-translate-y-0.5 transition duration-300"
               >
                 <div className="aspect-[3/4] bg-zinc-950 relative">
                   <img src={p.renderedDataUrl} alt={`Page ${idx + 1}`} className="w-full h-full object-contain" />
