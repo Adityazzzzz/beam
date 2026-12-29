@@ -505,15 +505,17 @@ export default function App() {
     if (tab !== "drop" || !dropStageRef.current) return;
     const cards = dropStageRef.current.querySelectorAll(".beam-stagger-card");
     if (cards.length === 0) return;
+    gsap.killTweensOf(cards);
     const anim = gsap.fromTo(
       cards,
       { y: 16, opacity: 0, scale: 0.97 },
-      { y: 0, opacity: 1, scale: 1, duration: 0.48, stagger: 0.06, ease: "power3.out", clearProps: "transform" }
+      { y: 0, opacity: 1, scale: 1, duration: 0.44, stagger: 0.055, ease: "power3.out", clearProps: "transform,opacity" }
     );
     return () => {
       anim.kill();
+      gsap.set(cards, { clearProps: "transform,opacity" });
     };
-  }, [tab, mergedPeers.length]);
+  }, [tab]);
 
   return (
     <div className="relative h-screen w-screen flex flex-col bg-zinc-50 dark:bg-[#070709] text-zinc-950 dark:text-zinc-100 select-none overflow-hidden border border-zinc-200 dark:border-zinc-800/80">
