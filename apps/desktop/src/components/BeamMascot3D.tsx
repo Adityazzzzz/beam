@@ -43,6 +43,34 @@ export function BeamMascot3D({
   activeRef.current = activeStreams;
 
   const wolfGroupRef = useRef<THREE.Group | null>(null);
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
+  const themeRefs = useRef<{
+    primaryMat: THREE.MeshStandardMaterial;
+    accentMat: THREE.MeshStandardMaterial;
+    darkMat: THREE.MeshStandardMaterial;
+    eyeMat: THREE.MeshBasicMaterial;
+    wireMat: THREE.MeshBasicMaterial;
+    ambient: THREE.AmbientLight;
+    keyLight: THREE.DirectionalLight;
+    rimLight: THREE.DirectionalLight;
+  } | null>(null);
+
+  useEffect(() => {
+    const r = themeRefs.current;
+    if (!r) return;
+    r.ambient.intensity = dark ? 0.75 : 1.05;
+    r.keyLight.intensity = dark ? 2.1 : 1.75;
+    r.rimLight.intensity = dark ? 2.4 : 1.4;
+    r.primaryMat.color.setHex(dark ? 0x272a33 : 0xe4e4e7);
+    r.primaryMat.metalness = dark ? 0.35 : 0.18;
+    r.accentMat.color.setHex(dark ? 0x10b981 : 0x059669);
+    r.accentMat.emissive.setHex(dark ? 0x064e3b : 0x022c22);
+    r.darkMat.color.setHex(dark ? 0x0b0d12 : 0x27272a);
+    r.eyeMat.color.setHex(dark ? 0x6ee7b7 : 0x34d399);
+    r.wireMat.color.setHex(dark ? 0x34d399 : 0x059669);
+    r.wireMat.opacity = dark ? 0.12 : 0.08;
+  }, [dark]);
 
   const handleBoop = () => {
     const g = wolfGroupRef.current;
@@ -223,6 +251,17 @@ export function BeamMascot3D({
     wireMesh.scale.setScalar(1.004);
     mascot.add(wireMesh);
 
+    themeRefs.current = {
+      primaryMat,
+      accentMat,
+      darkMat,
+      eyeMat,
+      wireMat,
+      ambient,
+      keyLight,
+      rimLight,
+    };
+
     gsap.fromTo(
       mascot.scale,
       { x: 0.5, y: 0.5, z: 0.5 },
@@ -310,7 +349,7 @@ export function BeamMascot3D({
       // Highlight eye brightness & rim light when transferring files
       const beaming = activeRef.current > 0;
       accentMat.emissiveIntensity = beaming ? 0.65 + Math.sin(t * 8) * 0.25 : 0.32;
-      bounceLight.intensity = beaming ? 3.2 : dark ? 2.1 : 0.9;
+      bounceLight.intensity = beaming ? 3.2 : darkRef.current ? 2.1 : 0.9;
 
       renderer?.render(scene, camera);
       rafId = requestAnimationFrame(tick);
@@ -318,6 +357,7 @@ export function BeamMascot3D({
     rafId = requestAnimationFrame(tick);
 
     return () => {
+      themeRefs.current = null;
       cancelAnimationFrame(rafId);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("touchmove", onTouchMove);
@@ -335,7 +375,8 @@ export function BeamMascot3D({
       wireMat.dispose();
       renderer?.dispose();
     };
-  }, [dark, scrollContainerRef]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollContainerRef]);
 
   return (
     <div
