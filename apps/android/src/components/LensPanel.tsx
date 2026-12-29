@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import gsap from "gsap";
 import { formatBytes, type PeerDevice } from "../lib/beamCore";
 import {
   DEFAULT_QUAD,
@@ -441,9 +442,23 @@ export function LensPanel({ profileName, peers }: LensPanelProps) {
   };
 
   return (
-    <div className="space-y-4">
+    <div
+      ref={(el) => {
+        if (!el || el.dataset.animTab === subTab) return;
+        el.dataset.animTab = subTab;
+        const cards = el.querySelectorAll(".beam-stagger-card");
+        if (cards.length > 0) {
+          gsap.fromTo(
+            cards,
+            { y: 12, opacity: 0 },
+            { y: 0, opacity: 1, duration: 0.34, stagger: 0.04, ease: "power3.out", clearProps: "transform,opacity" }
+          );
+        }
+      }}
+      className="space-y-4"
+    >
       {/* Header + Mode Switcher */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-4 space-y-3 shadow-sm">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
@@ -543,7 +558,7 @@ export function LensPanel({ profileName, peers }: LensPanelProps) {
             <button
               type="button"
               onClick={() => void handleImportGalleryPages()}
-              className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 p-4 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition"
+              className="beam-surface beam-stagger-card rounded-3xl p-4 flex flex-col items-center justify-center gap-1.5 active:scale-95 transition"
             >
               <ImagePlus className="w-5 h-5 text-emerald-500" />
               <span className="text-xs font-bold">Import Photos</span>
@@ -561,7 +576,7 @@ export function LensPanel({ profileName, peers }: LensPanelProps) {
           ) : (
             <div className="space-y-3">
               {/* Bundle & Beam Controls */}
-              <div className="rounded-3xl border border-emerald-500/35 bg-white/85 dark:bg-zinc-900/80 backdrop-blur-xl p-4 space-y-3">
+              <div className="beam-surface-glow beam-stagger-card rounded-3xl p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
@@ -601,7 +616,7 @@ export function LensPanel({ profileName, peers }: LensPanelProps) {
                 {pages.map((p, idx) => (
                   <div
                     key={p.id}
-                    className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 overflow-hidden flex flex-col justify-between"
+                    className="beam-surface beam-stagger-card rounded-3xl overflow-hidden flex flex-col justify-between"
                   >
                     <div
                       onClick={() => openCropEditor(p)}
@@ -685,7 +700,11 @@ export function LensPanel({ profileName, peers }: LensPanelProps) {
       {/* LIVE CAM STREAM -> PC SCREEN */}
       {subTab === "cam" && (
         <div className="space-y-3">
-          <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-zinc-950 overflow-hidden relative aspect-[4/3] flex items-center justify-center">
+          <div className="beam-stagger-card rounded-3xl border border-white/12 bg-zinc-950 shadow-2xl overflow-hidden relative aspect-[4/3] flex items-center justify-center">
+            <span className="pointer-events-none absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-emerald-400/70 rounded-tl-md z-10" />
+            <span className="pointer-events-none absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-emerald-400/70 rounded-tr-md z-10" />
+            <span className="pointer-events-none absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-emerald-400/70 rounded-bl-md z-10" />
+            <span className="pointer-events-none absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-emerald-400/70 rounded-br-md z-10" />
             <video
               ref={videoRef}
               muted
