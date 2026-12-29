@@ -1,5 +1,6 @@
 package com.beam.drop;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -19,13 +20,17 @@ import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.util.Size;
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -59,7 +64,12 @@ import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-@CapacitorPlugin(name = "BeamNative")
+@CapacitorPlugin(
+    name = "BeamNative",
+    permissions = {
+        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA })
+    }
+)
 public class BeamNativePlugin extends Plugin {
     private static final int UDP_PORT = 48481;
     private static final int HTTP_BASE_PORT = 4849;
@@ -115,6 +125,7 @@ public class BeamNativePlugin extends Plugin {
     }
 
     private volatile boolean running = false;
+    private File pendingScanFile = null;
     private volatile int httpPort = HTTP_BASE_PORT;
     private volatile String deviceId = "";
     private volatile String deviceName = "Android Device";
@@ -274,6 +285,157 @@ public class BeamNativePlugin extends Plugin {
             });
         } else {
             call.resolve();
+        }
+    }
+
+    @PluginMethod
+    public void ensureCameraPermission(PluginCall call) {
+        if (getPermissionState("camera") == PermissionState.GRANTED) {
+            call.resolve(new JSObject().put("granted", true));
+        } else {
+            requestPermissionForAlias("camera", call, "cameraPermsCallback");
+        }
+    }
+
+    @PermissionCallback
+    private void cameraPermsCallback(PluginCall call) {
+        boolean granted = getPermissionState("camera") == PermissionState.GRANTED;
+        call.resolve(new JSObject().put("granted", granted));
+    }
+
+    @PluginMethod
+    public void captureDocumentPhoto(PluginCall call) {
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            call.resolve(new JSObject().put("ok", false).put("error", "Camera permission required"));
+            return;
+        }
+        try {
+            File scansDir = new File(getContext().getCacheDir(), "beam_scans");
+            if (!scansDir.exists()) scansDir.mkdirs();
+            pendingScanFile = new File(scansDir, "scan_" + System.currentTimeMillis() + ".jpg");
+            Uri photoUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    pendingScanFile);
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(call, intent, "handleCaptureDocResult");
+        } catch (Exception e) {
+            call.resolve(new JSObject().put("ok", false).put("error", e.getMessage()));
+        }
+    }
+
+    @ActivityCallback
+    private void handleCaptureDocResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || pendingScanFile == null || !pendingScanFile.exists()) {
+            call.resolve(new JSObject().put("ok", false));
+            return;
+        }
+        File captured = pendingScanFile;
+        pendingScanFile = null;
+        executor.execute(() -> {
+            try {
+                String dataUrl = decodeFileToMaxDataUrl(captured.getAbsolutePath(), 2048);
+                try {
+                    captured.delete();
+                } catch (Exception ignored) {
+                }
+                if (dataUrl != null) {
+                    call.resolve(new JSObject().put("ok", true).put("dataUrl", dataUrl));
+                } else {
+                    call.resolve(new JSObject().put("ok", false).put("error", "Decode failed"));
+                }
+            } catch (Exception e) {
+                call.resolve(new JSObject().put("ok", false).put("error", e.getMessage()));
+            }
+        });
+    }
+
+    private String decodeFileToMaxDataUrl(String filePath, int maxSide) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(filePath, bounds);
+        int sample = 1;
+        int w = bounds.outWidth;
+        int h = bounds.outHeight;
+        while ((w / sample) > maxSide || (h / sample) > maxSide) {
+            sample *= 2;
+        }
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeFile(filePath, opts);
+        if (bmp == null) return null;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos);
+        bmp.recycle();
+        return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+    }
+
+    @PluginMethod
+    public void pickScanImages(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handlePickScanImagesResult");
+    }
+
+    @ActivityCallback
+    private void handlePickScanImagesResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSArray dataUrls = new JSArray();
+        Intent data = result.getData();
+        if (result.getResultCode() == Activity.RESULT_OK && data != null) {
+            executor.execute(() -> {
+                ContentResolver cr = getContext().getContentResolver();
+                ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri u = clip.getItemAt(i).getUri();
+                        if (u != null) {
+                            String d = decodeUriToMaxDataUrl(cr, u, 2048);
+                            if (d != null) dataUrls.put(d);
+                        }
+                    }
+                } else if (data.getData() != null) {
+                    String d = decodeUriToMaxDataUrl(cr, data.getData(), 2048);
+                    if (d != null) dataUrls.put(d);
+                }
+                call.resolve(new JSObject().put("images", dataUrls));
+            });
+            return;
+        }
+        call.resolve(new JSObject().put("images", dataUrls));
+    }
+
+    private String decodeUriToMaxDataUrl(ContentResolver cr, Uri uri, int maxSide) {
+        try (InputStream is1 = cr.openInputStream(uri)) {
+            if (is1 == null) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(is1, null, bounds);
+            int sample = 1;
+            int w = bounds.outWidth;
+            int h = bounds.outHeight;
+            while ((w / sample) > maxSide || (h / sample) > maxSide) {
+                sample *= 2;
+            }
+            try (InputStream is2 = cr.openInputStream(uri)) {
+                if (is2 == null) return null;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                Bitmap bmp = BitmapFactory.decodeStream(is2, null, opts);
+                if (bmp == null) return null;
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos);
+                bmp.recycle();
+                return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+            }
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
