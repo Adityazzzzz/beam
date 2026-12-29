@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import gsap from "gsap";
 import { formatBytes, type PeerDevice, type TransferItem } from "../lib/beamCore";
 import {
   openExternalMediaStream,
@@ -285,9 +286,21 @@ export function CinemaPanel({
       : "";
 
   return (
-    <div className="space-y-4">
+    <div ref={(el) => {
+      if (!el) return;
+      if (el.dataset.animTab === subTab) return;
+      el.dataset.animTab = subTab;
+      const cards = el.querySelectorAll(".beam-stagger-card");
+      if (cards.length > 0) {
+        gsap.fromTo(
+          cards,
+          { y: 14, opacity: 0 },
+          { y: 0, opacity: 1, duration: 0.36, stagger: 0.04, ease: "power3.out", clearProps: "transform,opacity" }
+        );
+      }
+    }} className="space-y-4">
       {/* Cinema Mode Header + Peer Picker */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-4 space-y-3 shadow-sm">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
@@ -430,7 +443,7 @@ export function CinemaPanel({
                       setPlayerTime(0);
                       setPlayerDur(0);
                     }}
-                    className="text-left group rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/75 overflow-hidden shadow-sm active:scale-[0.98] transition"
+                    className="beam-surface beam-stagger-card text-left group rounded-3xl overflow-hidden active:scale-[0.98] transition"
                   >
                     <div className="aspect-[16/10] relative bg-zinc-950 flex items-center justify-center overflow-hidden">
                       {thumbUrl && (
@@ -480,7 +493,7 @@ export function CinemaPanel({
       {/* REVERSE CAST (PLAY ON PC + REMOTE CONTROL) */}
       {subTab === "cast" && (
         <div className="space-y-4">
-          <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 backdrop-blur-xl p-5 space-y-3">
+          <div className="beam-surface beam-stagger-card rounded-3xl p-5 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold">Cast Video or Photo Slideshow to PC</h3>
