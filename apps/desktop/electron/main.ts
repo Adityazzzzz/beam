@@ -30,8 +30,52 @@ const UDP_DISCOVERY_PORT = 48481;
 const HTTP_BASE_PORT = 4848;
 
 let mainWindow: BrowserWindow | null = null;
+let lensPopoutWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+
+let lensSaveToDesktop = true;
+let lensCamActive = false;
+let lensCamFromName = "";
+let latestLensFrame: { buf: Buffer; ts: number } | null = null;
+const lensMjpegClients = new Set<http.ServerResponse>();
+const lensScans: { id: string; fileName: string; fileSize: number; savedPath: string; fromName: string; createdAt: number }[] = [];
+
+function emitLensState() {
+  mainWindow?.webContents.send("desktop:lens-update", {
+    saveToDesktop: lensSaveToDesktop,
+    camActive: lensCamActive,
+    camFromName: lensCamFromName,
+    lastFrameAt: latestLensFrame?.ts || 0,
+    scans: lensScans.slice(0, 30),
+  });
+}
+
+function openLensPopoutWindow() {
+  if (lensPopoutWin && !lensPopoutWin.isDestroyed()) {
+    lensPopoutWin.show();
+    lensPopoutWin.focus();
+    return;
+  }
+  lensPopoutWin = new BrowserWindow({
+    width: 520,
+    height: 360,
+    minWidth: 300,
+    minHeight: 220,
+    alwaysOnTop: true,
+    frame: false,
+    backgroundColor: "#050507",
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  void lensPopoutWin.loadURL(`http://127.0.0.1:${lanServerPort}/beam-lens/viewer?token=${lanToken}`);
+  lensPopoutWin.on("closed", () => {
+    lensPopoutWin = null;
+  });
+}
 
 let lanServerPort = HTTP_BASE_PORT;
 const lanToken = crypto.randomBytes(12).toString("hex");
@@ -1004,6 +1048,204 @@ function startLanHttpServer() {
       return;
     }
 
+    if (req.method === "POST" && parsed.pathname === "/beam-lens/upload-pdf") {
+      const token = String(req.headers["x-beam-token"] || parsed.searchParams.get("token") || "");
+      if (token !== lanToken) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Forbidden" }));
+        return;
+      }
+      const rawName = String(req.headers["x-beam-file-name"] || parsed.searchParams.get("name") || "Beam-Scan.pdf");
+      const cleanName = sanitizeFileName(rawName.endsWith(".pdf") ? rawName : `${rawName}.pdf`);
+      const fromName = decodeURIComponent(String(req.headers["x-beam-sender-name"] || "Phone Scanner"));
+      const targetDir = lensSaveToDesktop ? app.getPath("desktop") : path.join(getBeamDownloadsDir(), "Scans");
+      fs.mkdirSync(targetDir, { recursive: true });
+      const destPath = uniqueDestPath(targetDir, cleanName);
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      req.on("data", (c: Buffer) => {
+        totalBytes += c.length;
+        if (totalBytes <= 250 * 1024 * 1024) chunks.push(c);
+      });
+      req.on("end", () => {
+        try {
+          const buf = Buffer.concat(chunks);
+          fs.writeFileSync(destPath, buf);
+          const scanId = crypto.randomUUID();
+          const entry = {
+            id: scanId,
+            fileName: path.basename(destPath),
+            fileSize: buf.length,
+            savedPath: destPath,
+            fromName,
+            createdAt: Date.now(),
+          };
+          lensScans.unshift(entry);
+          if (lensScans.length > 50) lensScans.pop();
+          emitLensState();
+          mainWindow?.webContents.send("desktop:transfer-progress", {
+            id: scanId,
+            fileName: entry.fileName,
+            fileSize: entry.fileSize,
+            mimeType: "application/pdf",
+            peerId: "lens-scanner",
+            peerName: fromName,
+            direction: "receive",
+            transport: "lan-http",
+            status: "completed",
+            bytesTransferred: entry.fileSize,
+            speedBps: 0,
+            savedPath: destPath,
+            createdAt: entry.createdAt,
+          });
+          new Notification({
+            title: `Scanned PDF: ${entry.fileName}`,
+            body: `Saved to ${lensSaveToDesktop ? "Desktop" : "Downloads\\Beam\\Scans"}`,
+          }).show();
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, savedPath: destPath, fileName: entry.fileName }));
+        } catch (err) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : "Save failed" }));
+        }
+      });
+      return;
+    }
+
+    if (req.method === "POST" && parsed.pathname === "/beam-lens/frame") {
+      const token = String(req.headers["x-beam-token"] || parsed.searchParams.get("token") || "");
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const fromName = decodeURIComponent(String(req.headers["x-beam-sender-name"] || parsed.searchParams.get("from") || "Phone Cam"));
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on("data", (c: Buffer) => {
+        total += c.length;
+        if (total <= 5 * 1024 * 1024) chunks.push(c);
+      });
+      req.on("end", () => {
+        const buf = Buffer.concat(chunks);
+        if (buf.length > 0) {
+          const wasInactive = !lensCamActive;
+          lensCamActive = true;
+          lensCamFromName = fromName;
+          latestLensFrame = { buf, ts: Date.now() };
+          if (wasInactive) emitLensState();
+
+          const hdr = Buffer.from(
+            `--beamframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${buf.length}\r\n\r\n`,
+            "ascii"
+          );
+          const tail = Buffer.from("\r\n", "ascii");
+          for (const clientRes of Array.from(lensMjpegClients)) {
+            if (clientRes.destroyed || clientRes.writableEnded) {
+              lensMjpegClients.delete(clientRes);
+              continue;
+            }
+            // Drop frame for slow viewer so live feed stays zero-lag
+            if (clientRes.writableLength > 256 * 1024) continue;
+            try {
+              clientRes.write(hdr);
+              clientRes.write(buf);
+              clientRes.write(tail);
+            } catch {
+              lensMjpegClients.delete(clientRes);
+            }
+          }
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+
+    if (req.method === "POST" && parsed.pathname === "/beam-lens/stop") {
+      const token = String(req.headers["x-beam-token"] || parsed.searchParams.get("token") || "");
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      lensCamActive = false;
+      emitLensState();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/beam-lens/mjpeg") {
+      const token = String(parsed.searchParams.get("token") || req.headers["x-beam-token"] || "");
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "multipart/x-mixed-replace; boundary=beamframe",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        Connection: "keep-alive",
+      });
+      if (latestLensFrame?.buf) {
+        const hdr = Buffer.from(
+          `--beamframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${latestLensFrame.buf.length}\r\n\r\n`,
+          "ascii"
+        );
+        res.write(hdr);
+        res.write(latestLensFrame.buf);
+        res.write("\r\n");
+      }
+      lensMjpegClients.add(res);
+      req.on("close", () => {
+        lensMjpegClients.delete(res);
+      });
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/beam-lens/latest.jpg") {
+      const token = String(parsed.searchParams.get("token") || req.headers["x-beam-token"] || "");
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      if (!latestLensFrame?.buf) {
+        res.writeHead(404);
+        res.end("No frame yet");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "image/jpeg",
+        "Content-Length": String(latestLensFrame.buf.length),
+        "Cache-Control": "no-store",
+      });
+      res.end(latestLensFrame.buf);
+      return;
+    }
+
+    if (req.method === "GET" && parsed.pathname === "/beam-lens/viewer") {
+      const token = String(parsed.searchParams.get("token") || "");
+      if (token !== lanToken) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Beam Lens Cam</title>
+<style>html,body{margin:0;width:100%;height:100%;background:#050507;overflow:hidden;font-family:sans-serif;color:#fff}
+.bar{position:fixed;top:0;left:0;right:0;height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;background:rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-app-region:drag;opacity:0;transition:opacity .2s}
+body:hover .bar{opacity:1}.btns{display:flex;gap:6px;-webkit-app-region:no-drag}
+button{background:rgba(255,255,255,.14);color:#fff;border:0;border-radius:8px;padding:4px 8px;font-size:11px;cursor:pointer}
+img{width:100%;height:100%;object-fit:contain;transition:transform .2s}</style></head>
+<body><div class="bar"><span style="font-size:11px;font-weight:700;color:#34d399">Beam Lens Cam</span>
+<div class="btns"><button onclick="rot=(rot+90)%360;upd()">Rotate</button><button onclick="mir=!mir;upd()">Mirror</button><button onclick="window.close()">Close</button></div></div>
+<img id="v" src="/beam-lens/mjpeg?token=${encodeURIComponent(lanToken)}" />
+<script>let rot=0,mir=false;function upd(){document.getElementById('v').style.transform='rotate('+rot+'deg) scaleX('+(mir?-1:1)+')'}</script></body></html>`);
+      return;
+    }
+
     if (req.method === "GET" && parsed.pathname.startsWith("/beam-file/")) {
       const token = parsed.searchParams.get("token") || req.headers["x-beam-token"];
       if (token !== lanToken) {
@@ -1893,6 +2135,44 @@ app.whenReady().then(() => {
   ipcMain.handle("desktop:deck-test-macro", (event, id: string) => {
     if (!isKnownSender(event) || typeof id !== "string") return false;
     return deckController.runMacro(id);
+  });
+
+  ipcMain.handle("desktop:lens-get-state", (event) => {
+    if (!isKnownSender(event)) return null;
+    return {
+      saveToDesktop: lensSaveToDesktop,
+      camActive: lensCamActive,
+      camFromName: lensCamFromName,
+      lastFrameAt: latestLensFrame?.ts || 0,
+      scans: lensScans.slice(0, 30),
+    };
+  });
+
+  ipcMain.handle("desktop:lens-set-save-desktop", (event, val: boolean) => {
+    if (!isKnownSender(event)) return null;
+    lensSaveToDesktop = Boolean(val);
+    emitLensState();
+    return { saveToDesktop: lensSaveToDesktop };
+  });
+
+  ipcMain.handle("desktop:lens-popout", (event) => {
+    if (!isKnownSender(event)) return false;
+    openLensPopoutWindow();
+    return true;
+  });
+
+  ipcMain.handle("desktop:lens-save-snapshot", (event) => {
+    if (!isKnownSender(event) || !latestLensFrame?.buf) return { ok: false };
+    try {
+      const targetDir = lensSaveToDesktop ? app.getPath("desktop") : path.join(getBeamDownloadsDir(), "Scans");
+      fs.mkdirSync(targetDir, { recursive: true });
+      const fileName = `Beam-Cam-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.jpg`;
+      const destPath = uniqueDestPath(targetDir, fileName);
+      fs.writeFileSync(destPath, latestLensFrame.buf);
+      return { ok: true, savedPath: destPath };
+    } catch {
+      return { ok: false };
+    }
   });
 });
 
