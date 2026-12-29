@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { App as CapApp } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { StatusBar, Style } from "@capacitor/status-bar";
@@ -162,9 +163,44 @@ export default function App() {
     document.documentElement.classList.toggle("dark", dark);
     if (Capacitor.isNativePlatform()) {
       void StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light });
-      void StatusBar.setBackgroundColor({ color: dark ? "#09090b" : "#ffffff" });
+      void StatusBar.setBackgroundColor({ color: dark ? "#070709" : "#ffffff" });
     }
   }, [dark]);
+
+  const toggleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = rect.left + rect.width * 0.5;
+    const y = rect.top + rect.height * 0.5;
+    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+    if (!doc.startViewTransition) {
+      setDark((d) => !d);
+      return;
+    }
+    const transition = doc.startViewTransition(() => {
+      flushSync(() => {
+        setDark((d) => {
+          const next = !d;
+          document.documentElement.classList.toggle("dark", next);
+          return next;
+        });
+      });
+    });
+    void transition.ready.then(() => {
+      document.documentElement.animate(
+        {
+          clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`],
+        },
+        {
+          duration: 380,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          pseudoElement: "::view-transition-new(root)",
+        }
+      );
+    });
+  };
 
   useEffect(() => {
     try {
@@ -589,8 +625,8 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setDark((d) => !d)}
-            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+            onClick={toggleTheme}
+            className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 active:scale-90 transition"
             aria-label="Toggle theme"
           >
             {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -603,7 +639,7 @@ export default function App() {
               setRoomDraft(profile.roomCode);
               setShowSettingsSheet(true);
             }}
-            className="hidden md:inline-flex p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+            className="inline-flex p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 active:scale-90 transition"
             aria-label="Device settings"
           >
             <Settings className="w-4 h-4" />
@@ -910,10 +946,10 @@ export default function App() {
         </main>
       </div>
 
-      {/* Theme-Matched Floating Pill Dock (Bottom Nav) */}
+      {/* Theme-Matched Floating Pill Dock (Bottom Nav — Roomy 5 Core Tabs) */}
       <nav
         aria-label="Primary navigation"
-        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-0.5 sm:gap-1 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/90 dark:bg-[#141418]/92 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all duration-300"
+        className="md:hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/10 bg-white/92 dark:bg-[#131317]/94 p-1.5 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.48)] backdrop-blur-2xl transition-all duration-300"
       >
         {navItems.map(({ id, label, badge, Icon }) => {
           const active = tab === id;
@@ -923,16 +959,16 @@ export default function App() {
               type="button"
               onClick={() => setTab(id)}
               aria-label={label}
-              className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-all duration-300 ease-out active:scale-90 ${
+              className={`relative w-12 h-11 rounded-full flex items-center justify-center transition-all duration-300 ease-out active:scale-90 ${
                 active
                   ? "bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 ring-2 ring-emerald-500/45 shadow-[0_6px_22px_-4px_rgba(16,185,129,0.5)] scale-105"
                   : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5"
               }`}
             >
-              <Icon className="w-[18px] h-[18px]" />
+              <Icon className="w-5 h-5" />
               {badge !== undefined && badge > 0 && (
                 <span
-                  className={`absolute top-1 right-1 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center transition ${
+                  className={`absolute top-1.5 right-1.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center transition ${
                     active ? "bg-emerald-500 text-zinc-950" : "bg-emerald-500/90 text-zinc-950"
                   }`}
                 >
@@ -942,28 +978,6 @@ export default function App() {
             </button>
           );
         })}
-
-        <button
-          type="button"
-          onClick={() => setShowQrSheet(true)}
-          aria-label="Wi-Fi QR Drop"
-          className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
-        >
-          <QrCode className="w-[18px] h-[18px]" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setNameDraft(profile.name);
-            setRoomDraft(profile.roomCode);
-            setShowSettingsSheet(true);
-          }}
-          aria-label="Settings"
-          className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100/80 dark:hover:bg-white/5 transition-all duration-300 active:scale-90"
-        >
-          <Settings className="w-[18px] h-[18px]" />
-        </button>
       </nav>
 
       {/* QR Drop Sheet */}
