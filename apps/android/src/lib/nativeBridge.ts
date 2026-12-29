@@ -88,6 +88,9 @@ interface BeamNativePluginInterface {
     base64: string;
   }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
   sendDeckUdp(options: { host: string; payload: string }): Promise<void>;
+  ensureCameraPermission(): Promise<{ granted: boolean }>;
+  captureDocumentPhoto(): Promise<{ ok: boolean; dataUrl?: string; error?: string }>;
+  pickScanImages(): Promise<{ images: string[] }>;
   addListener(
     eventName: "beamShare",
     cb: (data: NativeShareBundle) => void
@@ -288,6 +291,35 @@ export function sendNativeDeckUdp(host: string, payloadObj: Record<string, unkno
   try {
     void BeamNative.sendDeckUdp({ host, payload: JSON.stringify(payloadObj) });
   } catch {}
+}
+
+export async function ensureNativeCameraPermission(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return true;
+  try {
+    const res = await BeamNative.ensureCameraPermission();
+    return Boolean(res?.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function captureNativeDocumentPhoto(): Promise<{ ok: boolean; dataUrl?: string; error?: string }> {
+  if (!Capacitor.isNativePlatform()) return { ok: false, error: "Not Android" };
+  try {
+    return await BeamNative.captureDocumentPhoto();
+  } catch {
+    return { ok: false, error: "Capture failed" };
+  }
+}
+
+export async function pickNativeScanImages(): Promise<string[]> {
+  if (!Capacitor.isNativePlatform()) return [];
+  try {
+    const res = await BeamNative.pickScanImages();
+    return Array.isArray(res?.images) ? res.images : [];
+  } catch {
+    return [];
+  }
 }
 
 export function onBeamShare(cb: (data: NativeShareBundle) => void): () => void {
