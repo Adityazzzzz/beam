@@ -99,6 +99,23 @@ export interface DeckStatePayload {
   macros: DeckMacroTile[];
 }
 
+export interface LensScanEntry {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  savedPath: string;
+  fromName: string;
+  createdAt: number;
+}
+
+export interface LensStatePayload {
+  saveToDesktop: boolean;
+  camActive: boolean;
+  camFromName: string;
+  lastFrameAt: number;
+  scans: LensScanEntry[];
+}
+
 export interface BeamDesktopAPI {
   getLanInfo: () => Promise<{ lanUrl: string; lanToken: string; downloadsDir: string }>;
   updateIdentity: (identity: {
@@ -148,6 +165,11 @@ export interface BeamDesktopAPI {
   deckRemoveMacro: (id: string) => Promise<DeckMacroTile[] | null>;
   deckTestMacro: (id: string) => Promise<boolean>;
   onDeckActivity: (cb: (state: DeckStatePayload) => void) => () => void;
+  lensGetState: () => Promise<LensStatePayload | null>;
+  lensSetSaveDesktop: (val: boolean) => Promise<{ saveToDesktop: boolean } | null>;
+  lensOpenPopout: () => Promise<boolean>;
+  lensSaveSnapshot: () => Promise<{ ok: boolean; savedPath?: string }>;
+  onLensUpdate: (cb: (state: LensStatePayload) => void) => () => void;
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => () => void;
   onTransferProgress: (cb: (item: DesktopTransferEvent) => void) => () => void;
   onIncomingPrompt: (cb: (prompt: DesktopIncomingPrompt) => void) => () => void;
