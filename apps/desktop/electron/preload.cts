@@ -120,6 +120,16 @@ contextBridge.exposeInMainWorld("beamDesktop", {
     return () => ipcRenderer.removeListener("desktop:deck-activity", h);
   },
 
+  lensGetState: () => ipcRenderer.invoke("desktop:lens-get-state"),
+  lensSetSaveDesktop: (val: boolean) => ipcRenderer.invoke("desktop:lens-set-save-desktop", val),
+  lensOpenPopout: () => ipcRenderer.invoke("desktop:lens-popout"),
+  lensSaveSnapshot: () => ipcRenderer.invoke("desktop:lens-save-snapshot"),
+  onLensUpdate: (cb: (state: unknown) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, s: unknown) => cb(s);
+    ipcRenderer.on("desktop:lens-update", h);
+    return () => ipcRenderer.removeListener("desktop:lens-update", h);
+  },
+
   onLanPeers: (cb: (peers: LanPeerBeacon[]) => void) => {
     const h = (_e: Electron.IpcRendererEvent, peers: LanPeerBeacon[]) => cb(peers);
     ipcRenderer.on("desktop:lan-peers", h);
