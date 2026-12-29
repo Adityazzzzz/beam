@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import gsap from "gsap";
 import {
   Activity,
   Command,
@@ -25,6 +26,19 @@ export function RemoteDeckPanel() {
   const [label, setLabel] = useState("");
   const [kind, setKind] = useState<DeckMacroTile["kind"]>("app");
   const [command, setCommand] = useState("");
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const cards = el.querySelectorAll(".beam-stagger-card");
+    if (cards.length === 0) return;
+    gsap.fromTo(
+      cards,
+      { y: 12, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.38, stagger: 0.04, ease: "power3.out", clearProps: "transform,opacity" }
+    );
+  }, [state.macros.length]);
 
   useEffect(() => {
     void window.beamDesktop?.deckGetState().then((s) => {
@@ -64,9 +78,9 @@ export function RemoteDeckPanel() {
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-4">
+    <div ref={panelRef} className="max-w-5xl mx-auto space-y-4">
       {/* Header Receiver Status Card */}
-      <div className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/65 backdrop-blur-xl p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+      <div className="beam-surface-glow beam-stagger-card rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-500">
             <Gamepad2 className="w-3 h-3" />
@@ -104,7 +118,7 @@ export function RemoteDeckPanel() {
 
       {/* Live Telemetry Row */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-zinc-200/80 dark:border-white/10 bg-white/75 dark:bg-zinc-900/60 p-3.5 flex items-center gap-3">
+        <div className="beam-surface beam-stagger-card rounded-2xl p-3.5 flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
             <Laptop className="w-4 h-4" />
           </div>
@@ -113,7 +127,7 @@ export function RemoteDeckPanel() {
             <div className="text-xs font-bold">UDP 48481 &bull; HTTP Fast</div>
           </div>
         </div>
-        <div className="rounded-2xl border border-zinc-200/80 dark:border-white/10 bg-white/75 dark:bg-zinc-900/60 p-3.5 flex items-center gap-3">
+        <div className="beam-surface beam-stagger-card rounded-2xl p-3.5 flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-500 flex items-center justify-center shrink-0">
             <Activity className="w-4 h-4" />
           </div>
@@ -122,7 +136,7 @@ export function RemoteDeckPanel() {
             <div className="text-xs font-bold truncate">{state.lastAction || "Waiting for phone tap"}</div>
           </div>
         </div>
-        <div className="rounded-2xl border border-zinc-200/80 dark:border-white/10 bg-white/75 dark:bg-zinc-900/60 p-3.5 flex items-center gap-3">
+        <div className="beam-surface beam-stagger-card rounded-2xl p-3.5 flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-violet-500/15 text-violet-500 flex items-center justify-center shrink-0">
             <Power className="w-4 h-4" />
           </div>
@@ -198,7 +212,7 @@ export function RemoteDeckPanel() {
           {state.macros.map((m) => (
             <div
               key={m.id}
-              className="rounded-3xl border border-zinc-200/90 dark:border-white/10 bg-white/80 dark:bg-zinc-900/70 backdrop-blur-xl p-4 flex items-center justify-between gap-3"
+              className="beam-surface beam-stagger-card rounded-3xl p-4 flex items-center justify-between gap-3 hover:-translate-y-0.5 transition duration-300"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-2xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0 text-emerald-500">
