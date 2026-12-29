@@ -38,24 +38,30 @@
     "electronVersion": "35.7.5",
     "electronDist": "../../node_modules/electron/dist",
     "npmRebuild": false,
+    "afterPack": "./afterPack.cjs",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*"
+      "dist-electron/**/*",
+      "build/icon.png",
+      "build/tray.png"
     ],
     "win": {
       "target": [
         "nsis"
       ],
+      "icon": "build/icon.ico",
       "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "Beam"
+      "shortcutName": "Beam",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
     }
   }
 }
