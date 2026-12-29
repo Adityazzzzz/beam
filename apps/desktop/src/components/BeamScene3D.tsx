@@ -13,6 +13,26 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
   const speedBoostRef = useRef(1);
   speedBoostRef.current = activeStreams > 0 ? 2.6 : peerCount > 0 ? 1.35 : 1;
 
+  const matsRef = useRef<{
+    coreMat: THREE.MeshBasicMaterial;
+    ring1Mat: THREE.MeshBasicMaterial;
+    ring2Mat: THREE.MeshBasicMaterial;
+    pMat: THREE.PointsMaterial;
+  } | null>(null);
+
+  useEffect(() => {
+    const mats = matsRef.current;
+    if (!mats) return;
+    mats.coreMat.color.setHex(dark ? 0x10b981 : 0x059669);
+    mats.coreMat.opacity = dark ? 0.24 : 0.16;
+    mats.ring1Mat.color.setHex(dark ? 0x34d399 : 0x10b981);
+    mats.ring1Mat.opacity = dark ? 0.28 : 0.2;
+    mats.ring2Mat.color.setHex(dark ? 0x38bdf8 : 0x0284c7);
+    mats.ring2Mat.opacity = dark ? 0.18 : 0.14;
+    mats.pMat.color.setHex(dark ? 0xa7f3d0 : 0x059669);
+    mats.pMat.opacity = dark ? 0.45 : 0.35;
+  }, [dark]);
+
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
@@ -37,7 +57,6 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     group.position.set(2.2, 0.3, -1);
     scene.add(group);
 
-    // Inner glowing crystal node
     const coreGeo = new THREE.IcosahedronGeometry(1.15, 1);
     const coreMat = new THREE.MeshBasicMaterial({
       color: dark ? 0x10b981 : 0x059669,
@@ -48,7 +67,6 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     group.add(coreMesh);
 
-    // Outer orbital ring 1
     const ring1Geo = new THREE.TorusGeometry(2.35, 0.018, 12, 80);
     const ring1Mat = new THREE.MeshBasicMaterial({
       color: dark ? 0x34d399 : 0x10b981,
@@ -60,7 +78,6 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     ring1.rotation.y = 0.4;
     group.add(ring1);
 
-    // Outer orbital ring 2
     const ring2Geo = new THREE.TorusGeometry(3.2, 0.012, 12, 96);
     const ring2Mat = new THREE.MeshBasicMaterial({
       color: dark ? 0x38bdf8 : 0x0284c7,
@@ -72,7 +89,6 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     ring2.rotation.z = 0.6;
     group.add(ring2);
 
-    // Floating signal stardust particles
     const count = 110;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i += 1) {
@@ -91,11 +107,9 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     const particles = new THREE.Points(pGeo, pMat);
     scene.add(particles);
 
-    gsap.fromTo(
-      el,
-      { opacity: 0 },
-      { opacity: 1, duration: 1.1, ease: "power2.out" }
-    );
+    matsRef.current = { coreMat, ring1Mat, ring2Mat, pMat };
+
+    gsap.fromTo(el, { opacity: 0 }, { opacity: 1, duration: 0.9, ease: "power2.out" });
     const breathTween = gsap.to(group.scale, {
       x: 1.07,
       y: 1.07,
@@ -146,6 +160,7 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
     rafId = requestAnimationFrame(tick);
 
     return () => {
+      matsRef.current = null;
       cancelAnimationFrame(rafId);
       breathTween.kill();
       window.removeEventListener("pointermove", onPointerMove);
@@ -160,7 +175,8 @@ export function BeamScene3D({ dark, activeStreams = 0, peerCount = 0 }: BeamScen
       pMat.dispose();
       renderer?.dispose();
     };
-  }, [dark]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div
